@@ -21,7 +21,8 @@
     "ioredis": "^6.0.0",
     "morgan": "^1.10.1",
     "opossum": "^10.0.0",
-    "rate-limiter-flexible": "^11.2.1"
+    "rate-limiter-flexible": "^11.2.1",
+    "uuid": "^14.0.2"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

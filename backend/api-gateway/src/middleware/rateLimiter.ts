@@ -27,9 +27,10 @@ export const authLimiter = new RateLimiterRedis({
 export const uploadLimiter = new RateLimiterRedis({
   storeClient: redisClient,
   keyPrefix: "rl_upload",
-  points: 3,               // 3 video uploads
+  points: 100,              // 100 video uploads
   duration: 60 * 60,       // per 1 hour
 });
+
 
 // 3. Tier 3: Search Engine Limiter (Elasticsearch Protection)
 export const searchLimiter = new RateLimiterRedis({

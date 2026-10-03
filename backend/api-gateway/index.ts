@@ -47,39 +47,52 @@ app.use('/api/engagement/progress', createRateLimitMiddleware(heartbeatLimiter, 
 
 // 1. Admin Auth Service
 app.use('/api/auth', createProxyMiddleware({
-    target: process.env.ADMIN_AUTH_SERVICE,
+    target: process.env.ADMIN_AUTH_SERVICE || "http://localhost:4001",
     changeOrigin: true
 }));
 
 // 2. Video Service
 app.use('/api/videos', createProxyMiddleware({
-    target: process.env.VIDEO_SERVICE,
+    target: process.env.VIDEO_SERVICE || "http://localhost:4002",
     changeOrigin: true
 }));
 
 // 3. Category Service
 app.use('/api/categories', createProxyMiddleware({
-    target: process.env.CATEGORY_SERVICE,
+    target: process.env.CATEGORY_SERVICE || "http://localhost:4003",
     changeOrigin: true
 }));
 
 // 4. File Service
 app.use('/api/files', createProxyMiddleware({
-    target: process.env.FILE_SERVICE,
+    target: process.env.FILE_SERVICE || "http://localhost:4004",
     changeOrigin: true
 }));
 
 // 5. Search Service
 app.use('/api/search', createProxyMiddleware({
-    target: process.env.SEARCH_SERVICE,
+    target: process.env.SEARCH_SERVICE || "http://localhost:4005",
     changeOrigin: true
 }));
 
 // 6. Engagement Service
 app.use('/api/engagement', createProxyMiddleware({
-    target: process.env.ENGAGEMENT_SERVICE || "http://localhost:5006",
+    target: process.env.ENGAGEMENT_SERVICE || "http://localhost:4006",
     changeOrigin: true
 }));
+
+// 7. Consumer User Auth Service
+app.use('/api/user-auth', createProxyMiddleware({
+    target: process.env.USER_AUTH_SERVICE || "http://localhost:4007",
+    changeOrigin: true
+}));
+
+// 8. Playback Session & Concurrency Service
+app.use('/api/sessions', createProxyMiddleware({
+    target: process.env.PLAYBACK_SESSION_SERVICE || "http://localhost:4008",
+    changeOrigin: true
+}));
+
 
 app.get('/', (req: Request, res: Response) => res.send('API Gateway is live'));
 app.get('/health/deep', getDeepHealth);
