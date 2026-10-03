@@ -5,7 +5,7 @@ import prisma from "./config/prisma.js";
 import { connectRedis } from "./config/redis.js";
 import { initCategoryTopics } from "./config/kafka.js";
 
-const PORT = process.env.PORT || 5003;
+const PORT = process.env.PORT || 4003;
 
 const startServer = async () => {
   try {

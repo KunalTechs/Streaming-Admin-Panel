@@ -39,8 +39,16 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
           categoryId: categoryId || null,
           tags: tags || [],
           author: {
-            connect: { id: cleanedAdminId },
+            connectOrCreate: {
+              where: { id: cleanedAdminId },
+              create: {
+                id: cleanedAdminId,
+                username: req.body.adminEmail || req.user?.email || "Admin User",
+                email: req.body.adminEmail || req.user?.email || "admin@streampulse.io"
+              }
+            }
           },
+
         },
       });
 
@@ -172,10 +180,11 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
     const l = parseInt(limit as string);
 
     const queryFilter: any = {
-      title: { contains: search as string, mode: 'insensitive' },
-      ...(role !== "superadmin" && { authorId: adminId }),
-      ...(categoryId && { categoryId: categoryId as string }),
+      ...(search ? { title: { contains: search as string, mode: 'insensitive' } } : {}),
+      ...(role === "admin" && adminId ? { authorId: adminId } : {}),
+      ...(categoryId ? { categoryId: categoryId as string } : {}),
     };
+
 
     const videos = await prisma.video.findMany({
       where: queryFilter,
@@ -203,6 +212,27 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
     res.status(500).json({ error: "failed to fetch videos" });
   }
 };
+
+export const getVideoById = async (req: Request, res: Response): Promise<any> => {
+  try {
+    const { id } = req.params;
+    const video = await prisma.video.findUnique({
+      where: { id },
+      include: {
+        author: { select: { username: true, email: true } },
+      },
+    });
+
+    if (!video) {
+      return res.status(404).json({ error: "Video not found" });
+    }
+
+    res.json({ video });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to fetch video" });
+  }
+};
+
 
 const redisSub = new Redis({
   host: process.env.REDIS_HOST || "localhost",

@@ -1,9 +1,15 @@
 import express from "express";
 import multer from "multer";
-import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey } from "../controllers/videoController.js";
-import { isSuperAdmin, verifyToken } from "../middleware/verifyToken.js";
+import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey, getVideoById } from "../controllers/videoController.js";
+import { isSuperAdmin, verifyToken, optionalVerifyToken } from "../middleware/verifyToken.js";
 
 const router = express.Router();
+
+// for public & admin get video detail by ID
+router.get('/detail/:id', optionalVerifyToken, getVideoById);
+
+
+
 
 // Configure storage
 const storage = multer.diskStorage({
@@ -24,8 +30,9 @@ router.delete('/:id', verifyToken, isSuperAdmin, deleteVideo);
 // for update video
 router.put('/:id', verifyToken, updateVideo);
 
-// for admin get its own videos
-router.get('/', verifyToken, getVideos);
+// for public & admin get videos
+router.get('/', optionalVerifyToken, getVideos);
+
 
 // Real-time SSE Transcoding Progress Stream
 router.get("/transcode-progress/:videoId", streamTranscodeProgress);

@@ -19,5 +19,6 @@ app.get("/metrics", async (req: Request, res: Response) => {
 });
 
 app.use("/api/videos", videoRoutes);
+app.use("/", videoRoutes);
 
 export default app;

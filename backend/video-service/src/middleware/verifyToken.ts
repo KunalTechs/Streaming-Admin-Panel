@@ -18,6 +18,20 @@ export const verifyToken = (req: Request, res: Response, next: NextFunction): Re
     }
 };
 
+export const optionalVerifyToken = (req: Request, res: Response, next: NextFunction): void => {
+    const token = req.cookies?.token || req.cookies?.jwt || req.headers.authorization?.split(" ")[1];
+
+    if (!token) {
+        return next();
+    }
+
+    try {
+        const verified = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as UserPayload;
+        req.user = verified;
+    } catch (error) {}
+    next();
+};
+
 export const isSuperAdmin = (req: Request, res: Response, next: NextFunction): Response | void => {
     if (req.user && req.user.role === "superadmin") {
         next();
@@ -25,3 +39,4 @@ export const isSuperAdmin = (req: Request, res: Response, next: NextFunction): R
         return res.status(403).json({ error: "Permission Denied. SuperAdmin access required." });
     }
 };
+

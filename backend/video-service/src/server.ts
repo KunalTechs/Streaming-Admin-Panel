@@ -4,7 +4,7 @@ import prisma from "./config/prisma.js";
 import { initVideoServiceConsumers } from "./events/videoservice.consumers.js";
 import { startOutboxPublisher } from "./services/outbox.service.js";
 
-const PORT = process.env.PORT || 5002;
+const PORT = process.env.PORT || 4002;
 
 const startServer = async () => {
   try {

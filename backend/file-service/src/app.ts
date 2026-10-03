@@ -10,5 +10,6 @@ app.use(cors());
 app.use(cookieParser());
 
 app.use("/api/files", s3Routes);
+app.use("/", s3Routes);
 
 export default app;

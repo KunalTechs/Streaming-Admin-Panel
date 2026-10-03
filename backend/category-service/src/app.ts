@@ -10,5 +10,6 @@ app.use(cors());
 app.use(cookieParser());
 
 app.use("/api/categories", categoryRoutes);
+app.use("/", categoryRoutes);
 
 export default app;

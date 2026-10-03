@@ -13,7 +13,9 @@ import { isAdmin, verifyToken } from "../middleware/fileservice.authmiddleware.j
 const router: Router = express.Router();
 
 router.post("/generate-presigned-url", verifyToken, isAdmin, generatePresignedUrl);
+router.post("/presigned-url", verifyToken, isAdmin, generatePresignedUrl);
 router.post("/multipart/initiate", verifyToken, isAdmin, initiateMultipartUpload);
+
 router.post("/multipart/presigned-url", verifyToken, isAdmin, getMultipartPresignedUrl);
 router.post("/multipart/complete", verifyToken, isAdmin, completeMultipartUpload);
 router.post("/multipart/abort", verifyToken, isAdmin, abortMultipartUpload);

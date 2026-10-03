@@ -6,7 +6,7 @@ import { startBatchWriterWorker } from "./events/engagement.batch.worker.js";
 
 dotenv.config();
 
-const PORT: number = parseInt(process.env.PORT || "5006", 10);
+const PORT: number = parseInt(process.env.PORT || "4006", 10);
 
 const startServer = async (): Promise<void> => {
     try {

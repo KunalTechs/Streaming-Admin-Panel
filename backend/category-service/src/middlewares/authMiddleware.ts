@@ -3,12 +3,13 @@ import jwt from "jsonwebtoken";
 import { UserPayload } from "../types/express.js";
 
 export const verifyToken = (req: Request, res: Response, next: NextFunction): any => {
-    // get token from cookie
-    const token = req.cookies?.token;
+    // get token from cookie or authorization header
+    const token = req.cookies?.jwt || req.cookies?.token || req.headers.authorization?.split(" ")[1];
 
     if (!token) {
         return res.status(401).json({ error: "Access Denied. No token found in cookies." });
     }
+
 
     try {
         const verified = jwt.verify(token, process.env.JWT_SECRET || "default_secret") as UserPayload;
