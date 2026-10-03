@@ -1,0 +1,22 @@
+{
+  "name": "streaming-admin-panel",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Enterprise Video Streaming Microservices Platform & Admin Panel",
+  "scripts": {
+    "start:frontend": "npm run dev --prefix frontend",
+    "start:gateway": "npm run dev --prefix backend/api-gateway",
+    "start:auth": "npm run dev --prefix backend/admin-auth-service",
+    "start:video": "npm run dev --prefix backend/video-service",
+    "start:category": "npm run dev --prefix backend/category-service",
+    "start:file": "npm run dev --prefix backend/file-service",
+    "start:search": "npm run dev --prefix backend/search-service",
+    "start:engagement": "npm run dev --prefix backend/engagement-service",
+    "start:user-auth": "npm run dev --prefix backend/user-auth-service",
+    "start:session": "npm run dev --prefix backend/playback-session-service",
+    "start:transcoder": "npm run dev --prefix backend/transcoder-worker",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down"
+  }
+}
+
