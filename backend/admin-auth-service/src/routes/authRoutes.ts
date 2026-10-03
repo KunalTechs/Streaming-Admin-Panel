@@ -11,12 +11,12 @@ import {
     updatePassword,
     updateProfile,
 } from "../controllers/authController.js";
-import { protect } from "../middlewares/authMiddleware.js";
+import { protect, optionalProtect } from "../middlewares/authMiddleware.js";
 import { restrictTo } from "../middlewares/roleMiddleware.js";
 
 const router: Router = express.Router();
 
-router.post("/register", protect, restrictTo("superadmin"), register);
+router.post("/register", optionalProtect, register);
 router.get("/all-admins", protect, restrictTo("superadmin"), getAllAdmins);
 router.delete("/delete-admin/:id", protect, restrictTo("superadmin"), deleteAdmin);
 router.patch("/update-role/:id", protect, restrictTo("superadmin"), updateAdminRole);

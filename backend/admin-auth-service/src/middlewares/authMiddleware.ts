@@ -45,3 +45,25 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
     return res.status(401).json({ message: "Not authorized, token failed" });
   }
 };
+
+export const optionalProtect = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    let token: string | undefined;
+    if (req.cookies && req.cookies.jwt) {
+      token = req.cookies.jwt;
+    } else if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
+      token = req.headers.authorization.split(" ")[1];
+    }
+
+    if (token) {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as DecodedToken;
+      const currentAdmin = await Admin.findById(decoded.id).select("-password");
+      if (currentAdmin) {
+        req.admin = currentAdmin as IAdmin;
+      }
+    }
+  } catch (error) {
+    // Optional check: ignore token verification errors
+  }
+  next();
+};

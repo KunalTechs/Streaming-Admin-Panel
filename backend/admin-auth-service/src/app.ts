@@ -10,6 +10,7 @@ app.use(cors());
 app.use(cookieParser());
 
 app.use("/api/auth", authRoutes);
+app.use("/", authRoutes);
 
 app.get("/health", (req: Request, res: Response) => {
     res.json({ status: "OK", service: "admin-auth-service" });

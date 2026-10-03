@@ -13,6 +13,15 @@ export const register = async (req: Request, res: Response): Promise<Response | 
   try {
     const { name, email, password, role } = req.body;
 
+    const totalAdmins = await Admin.countDocuments();
+    if (totalAdmins > 0) {
+      if (!req.admin || req.admin.role !== "superadmin") {
+        return res.status(403).json({
+          message: "System Registration Locked. Only an existing Superadmin can register new admin accounts.",
+        });
+      }
+    }
+
     const existingUser = await Admin.findOne({ email });
     if (existingUser) {
       return res.status(400).json({ message: "Admin already exists" });

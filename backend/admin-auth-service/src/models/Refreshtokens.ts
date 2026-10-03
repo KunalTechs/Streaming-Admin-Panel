@@ -21,7 +21,7 @@ const refreshTokenSchema: Schema<IRefreshToken> = new Schema({
     expiresAt: {
         type: Date,
         required: true,
-        index: { expires: 0 }
+        expires: 0
     }
 }, {
     timestamps: true 
