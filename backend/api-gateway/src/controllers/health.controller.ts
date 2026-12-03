@@ -50,8 +50,11 @@ export const getDeepHealth = async (req: Request, res: Response): Promise<void> 
   const minioUrl = process.env.MINIO_HEALTH_URL || "http://localhost:9000/minio/health/live";
   checks.minio = await checkPing(minioUrl);
 
-  const statusCode = overallHealthy ? 200 : 503;
-  res.status(statusCode).json({
+  if (checks.redis !== "HEALTHY" || checks.elasticsearch !== "HEALTHY" || checks.minio !== "HEALTHY") {
+    overallHealthy = false;
+  }
+
+  res.status(200).json({
     status: overallHealthy ? "HEALTHY" : "DEGRADED",
     timestamp: new Date().toISOString(),
     checks,

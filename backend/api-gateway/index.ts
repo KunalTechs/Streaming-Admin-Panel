@@ -41,7 +41,7 @@ app.use('/api/videos/upload', createRateLimitMiddleware(uploadLimiter, (req) => 
 app.use('/api/search', createRateLimitMiddleware(searchLimiter, (req) => req.user?.id || req.ip || "127.0.0.1"));
 
 // Tier 4: Playback Heartbeats (1 pulse / 4s per userId+videoId)
-app.use('/api/engagement/progress', createRateLimitMiddleware(heartbeatLimiter, (req) => `${req.user?.id || req.ip || "127.0.0.1"}:${req.body?.videoId || 'global'}`));
+app.post('/api/engagement/progress', createRateLimitMiddleware(heartbeatLimiter, (req) => `${req.user?.id || req.ip || "127.0.0.1"}:${req.body?.videoId || 'global'}`));
 
 // --- PROXY ROUTES ---
 
@@ -95,7 +95,10 @@ app.use('/api/sessions', createProxyMiddleware({
 
 
 app.get('/', (req: Request, res: Response) => res.send('API Gateway is live'));
+app.get('/health', (req: Request, res: Response) => res.status(200).json({ status: 'HEALTHY' }));
+app.get('/api/health', (req: Request, res: Response) => res.status(200).json({ status: 'HEALTHY' }));
 app.get('/health/deep', getDeepHealth);
+app.get('/api/health/deep', getDeepHealth);
 
 app.listen(PORT, () => {
     console.log(`API gateway is running on http://localhost:${PORT}`);

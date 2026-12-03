@@ -14,9 +14,11 @@ export const initTopics = async (): Promise<void> => {
       waitForLeaders: true,
       topics: [
         { topic: "admin-events", numPartitions: 3 },
+        { topic: "category-events", numPartitions: 3 },
+        { topic: "video-events", numPartitions: 3 },
+        { topic: "video-events-dlq", numPartitions: 3 },
+        { topic: "playback-heartbeats", numPartitions: 3 },
         { topic: "audit-logs", numPartitions: 3 },
-        { topic: "ADMIN_CREATED", numPartitions: 1 },
-        { topic: "ADMIN_DELETED", numPartitions: 1 },
       ],
     });
     console.log("✅ Kafka Topics Initialized");

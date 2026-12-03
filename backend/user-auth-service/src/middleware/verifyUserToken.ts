@@ -28,7 +28,7 @@ export const verifyUserToken = (req: Request, res: Response, next: NextFunction)
   try {
     const verified = jwt.verify(
       token,
-      process.env.USER_JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated"
+      process.env.USER_JWT_SECRET || process.env.JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated"
     ) as ConsumerUserPayload;
 
     req.consumerUser = verified;

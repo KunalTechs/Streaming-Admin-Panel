@@ -17,11 +17,30 @@ import crypto from "crypto";
 
 export const generatePresignedUrl = async (req: Request, res: Response): Promise<Response | void> => {
     try {
-        const { fileName, fileType, folder } = req.body;
+        const fileName = req.body.fileName || req.body.filename;
+        let fileType = req.body.fileType || req.body.contentType;
+        let folder = req.body.folder;
 
-        if (!fileName || !fileType || !folder) {
-            return res.status(400).json({ error: "fileName, fileType, and folder are required" });
+        if (!fileName) {
+            return res.status(400).json({ error: "fileName is required" });
         }
+
+        if (!folder) {
+            folder = fileName.match(/\.(jpg|jpeg|png|webp|gif)$/i) ? "thumbnails" : "raw-videos";
+        }
+
+        if (!fileType) {
+            if (fileName.endsWith(".mkv")) fileType = "video/x-matroska";
+            else if (fileName.endsWith(".mp4")) fileType = "video/mp4";
+            else if (fileName.endsWith(".mov")) fileType = "video/quicktime";
+            else if (fileName.match(/\.(jpg|jpeg)$/i)) fileType = "image/jpeg";
+            else if (fileName.endsWith(".png")) fileType = "image/png";
+            else if (fileName.endsWith(".webp")) fileType = "image/webp";
+            else if (fileName.endsWith(".vtt")) fileType = "text/vtt";
+            else if (fileName.endsWith(".srt")) fileType = "application/x-subrip";
+            else fileType = "application/octet-stream";
+        }
+
         const fileKey = `${folder}/${uuidv4()}-${fileName}`;
 
         const command = new PutObjectCommand({
@@ -45,9 +64,23 @@ export const generatePresignedUrl = async (req: Request, res: Response): Promise
 
 export const initiateMultipartUpload = async (req: Request, res: Response): Promise<Response | void> => {
     try {
-        const { fileName, fileType, folder } = req.body;
-        if (!fileName || !fileType || !folder) {
-            return res.status(400).json({ error: "fileName, fileType, and folder are required" });
+        const fileName = req.body.fileName || req.body.filename;
+        let fileType = req.body.fileType || req.body.contentType;
+        let folder = req.body.folder;
+
+        if (!fileName) {
+            return res.status(400).json({ error: "fileName is required" });
+        }
+
+        if (!folder) {
+            folder = fileName.match(/\.(jpg|jpeg|png|webp|gif)$/i) ? "thumbnails" : "raw-videos";
+        }
+
+        if (!fileType) {
+            if (fileName.endsWith(".mkv")) fileType = "video/x-matroska";
+            else if (fileName.endsWith(".mp4")) fileType = "video/mp4";
+            else if (fileName.endsWith(".mov")) fileType = "video/quicktime";
+            else fileType = "application/octet-stream";
         }
 
         const fileKey = `${folder}/${uuidv4()}-${fileName}`;

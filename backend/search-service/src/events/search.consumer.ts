@@ -1,6 +1,6 @@
 import { consumer } from "../config/kafka.js";
 import { redisClient } from "../config/redis.js";
-import { deleteVideoFromIndex, indexCategory, indexVideo, VideoIndexData, CategoryIndexData } from "../services/indexing.service.js";
+import { deleteVideoFromIndex, deleteCategoryFromIndex, indexCategory, indexVideo, updateVideoInIndex, VideoIndexData, CategoryIndexData } from "../services/indexing.service.js";
 
 export const startSearchConsumer = async (): Promise<void> => {
     await consumer.connect();
@@ -21,8 +21,14 @@ export const startSearchConsumer = async (): Promise<void> => {
                 switch (eventType) {
                     case "VIDEO_UPLOADED":
                     case "VIDEO_UPDATED":
-                    case "TRANSCODING_FINISHED":
                         await indexVideo(eventData as VideoIndexData);
+                        await clearSearchCache();
+                        break;
+
+                    case "TRANSCODING_FINISHED":
+                        if (eventData.videoId) {
+                            await updateVideoInIndex(eventData.videoId, { status: "READY" });
+                        }
                         await clearSearchCache();
                         break;
 
@@ -34,6 +40,12 @@ export const startSearchConsumer = async (): Promise<void> => {
                     case "CATEGORY_CREATED":
                     case "CATEGORY_UPDATED":
                         await indexCategory(eventData as CategoryIndexData);
+                        break;
+
+                    case "CATEGORY_DELETED":
+                        if (eventData.id) {
+                            await deleteCategoryFromIndex(eventData.id);
+                        }
                         break;
 
                     default:

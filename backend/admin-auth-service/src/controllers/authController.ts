@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import Admin, { IAdmin } from "../models/Admin.js";
+import AuditLog from "../models/AuditLog.js";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import RefreshToken from "../models/Refreshtokens.js";
@@ -36,19 +37,20 @@ export const register = async (req: Request, res: Response): Promise<Response | 
     const newAdmin = await Admin.create({ name, email, password, role });
 
     try {
-      await emitEvent("ADMIN_CREATED", newAdmin._id.toString(), {
-        id: newAdmin._id.toString(),
-        username: newAdmin.name,
-        email: newAdmin.email,
-      });
-
       await emitEvent("admin-events", newAdmin._id.toString(), {
-        event: "ADMIN_REGISTERED",
-        actor: "System",
+        event: "ADMIN_CREATED",
+        type: "ADMIN_CREATED",
+        data: {
+          id: newAdmin._id.toString(),
+          username: newAdmin.name,
+          email: newAdmin.email,
+          role: newAdmin.role,
+        },
+        actor: req.admin?._id?.toString() || "System",
         target: newAdmin._id,
-        details: `Admin ${newAdmin.name} self-registered`,
+        details: `Admin ${newAdmin.name} registered`,
       });
-      console.log("🚀 Sync event sent to ADMIN_CREATED topic");
+      console.log(`🚀 Admin event published to admin-events: ${newAdmin.name}`);
     } catch (error) {
       const err = error as Error;
       console.error("Kafka Sync Error:", err.message);
@@ -56,15 +58,21 @@ export const register = async (req: Request, res: Response): Promise<Response | 
 
     const token = generateToken(newAdmin._id);
 
-    res.cookie("jwt", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict",
-      maxAge: 3600000,
-    });
+    // Only set login cookies if bootstrapping the first system admin
+    // Do NOT hijack the session cookie when an existing superadmin is creating accounts!
+    if (!req.admin) {
+      res.cookie("jwt", token, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "strict",
+        maxAge: 3600000,
+      });
+    }
 
     return res.status(201).json({
+      success: true,
       message: "Admin registered successfully",
+      token,
       admin: {
         id: newAdmin._id,
         name: newAdmin.name,
@@ -116,17 +124,18 @@ export const deleteAdmin = async (req: Request, res: Response): Promise<Response
 
     await Admin.findByIdAndDelete(adminIdToDelete);
 
-    await emitEvent("ADMIN_DELETED", adminIdToDelete, {
-      deletedAdminId: adminIdToDelete,
-      newOwnerId: transferToId || null,
-    });
-
     await emitEvent("admin-events", adminIdToDelete, {
       event: "ADMIN_DELETED",
+      type: "ADMIN_DELETED",
+      data: {
+        deletedAdminId: adminIdToDelete,
+        newOwnerId: transferToId || null,
+      },
       actor: req.admin?._id.toString(),
       target: adminIdToDelete,
       reason: reason || "No reason provided",
     });
+    console.log(`🚀 Admin deletion event published to admin-events for ${adminIdToDelete}`);
 
     return res.status(200).json({
       success: true,
@@ -235,6 +244,7 @@ export const login = async (req: Request, res: Response): Promise<Response | voi
 
     return res.status(200).json({
       message: "Login successful",
+      token: accessToken,
       admin: {
         id: admin._id,
         name: admin.name,
@@ -399,5 +409,15 @@ export const updatePassword = async (req: Request, res: Response): Promise<Respo
   } catch (error) {
     const err = error as Error;
     return res.status(500).json({ message: err.message });
+  }
+};
+
+export const getAuditLogs = async (req: Request, res: Response): Promise<Response | void> => {
+  try {
+    const limit = parseInt(req.query.limit as string) || 50;
+    const logs = await AuditLog.find().sort({ timestamp: -1 }).limit(limit);
+    return res.json({ success: true, count: logs.length, logs });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error.message });
   }
 };

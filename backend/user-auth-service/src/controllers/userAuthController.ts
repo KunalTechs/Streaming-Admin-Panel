@@ -1,14 +1,59 @@
 import { Request, Response } from "express";
+import crypto from "crypto";
+import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import Profile from "../models/Profile.js";
-import jwt from "jsonwebtoken";
+import UserRefreshToken from "../models/UserRefreshToken.js";
 
-const generateConsumerToken = (userId: string, email: string): string => {
+const getSecret = (): string => {
+  return process.env.USER_JWT_SECRET || process.env.JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated";
+};
+
+// Generate Short-Lived Access Token (15 Minutes)
+const generateAccessToken = (userId: string, email: string): string => {
   return jwt.sign(
     { id: userId, email, role: "consumer" },
-    process.env.USER_JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated",
-    { expiresIn: "30d" }
+    getSecret(),
+    { expiresIn: "15m" }
   );
+};
+
+// Generate Long-Lived Refresh Token (30 Days) & Persist to DB
+const createRefreshTokenSession = async (userId: string, req: Request): Promise<string> => {
+  const tokenString = crypto.randomBytes(40).toString("hex");
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 Days
+
+  const deviceInfo = (req.headers["user-agent"] as string) || "Unknown Device";
+  const ipAddress = (req.headers["x-forwarded-for"] as string) || req.socket.remoteAddress || "Unknown IP";
+
+  await UserRefreshToken.create({
+    userId,
+    token: tokenString,
+    deviceInfo,
+    ipAddress,
+    expiresAt,
+  });
+
+  return tokenString;
+};
+
+// Set Secure HttpOnly Cookies
+const setAuthCookies = (res: Response, accessToken: string, refreshToken: string) => {
+  res.cookie("user_jwt", accessToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: 15 * 60 * 1000, // 15 minutes
+    path: "/",
+  });
+
+  res.cookie("user_refresh_token", refreshToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
+    path: "/",
+  });
 };
 
 export const signup = async (req: Request, res: Response): Promise<Response | void> => {
@@ -35,22 +80,20 @@ export const signup = async (req: Request, res: Response): Promise<Response | vo
       avatarUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
     });
 
-    const token = generateConsumerToken(newUser._id.toString(), newUser.email);
+    const accessToken = generateAccessToken(newUser._id.toString(), newUser.email);
+    const refreshToken = await createRefreshTokenSession(newUser._id.toString(), req);
 
-    res.cookie("user_jwt", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-      path: "/",
-    });
+    setAuthCookies(res, accessToken, refreshToken);
 
     return res.status(201).json({
+      success: true,
       message: "Consumer account created successfully",
-      token,
+      token: accessToken,
+      refreshToken,
       user: {
         id: newUser._id,
         email: newUser.email,
+        profiles: [primaryProfile],
         createdAt: newUser.createdAt,
       },
       profiles: [primaryProfile],
@@ -76,22 +119,20 @@ export const login = async (req: Request, res: Response): Promise<Response | voi
 
     const profiles = await Profile.find({ userId: user._id }).sort("createdAt");
 
-    const token = generateConsumerToken(user._id.toString(), user.email);
+    const accessToken = generateAccessToken(user._id.toString(), user.email);
+    const refreshToken = await createRefreshTokenSession(user._id.toString(), req);
 
-    res.cookie("user_jwt", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-      path: "/",
-    });
+    setAuthCookies(res, accessToken, refreshToken);
 
     return res.status(200).json({
+      success: true,
       message: "Login successful",
-      token,
+      token: accessToken,
+      refreshToken,
       user: {
         id: user._id,
         email: user.email,
+        profiles,
         createdAt: user.createdAt,
       },
       profiles,
@@ -102,9 +143,90 @@ export const login = async (req: Request, res: Response): Promise<Response | voi
   }
 };
 
+// Silent Refresh Token Endpoint
+export const refreshToken = async (req: Request, res: Response): Promise<Response | void> => {
+  try {
+    const tokenInput =
+      req.cookies?.user_refresh_token ||
+      req.body?.refreshToken ||
+      req.headers["x-refresh-token"];
+
+    if (!tokenInput) {
+      return res.status(401).json({ message: "Refresh token missing" });
+    }
+
+    const session = await UserRefreshToken.findOne({ token: tokenInput });
+    if (!session || session.expiresAt < new Date()) {
+      if (session) await UserRefreshToken.deleteOne({ _id: session._id });
+      return res.status(403).json({ message: "Invalid or expired refresh token. Please sign in again." });
+    }
+
+    const user = await User.findById(session.userId);
+    if (!user) {
+      await UserRefreshToken.deleteOne({ _id: session._id });
+      return res.status(404).json({ message: "User account not found" });
+    }
+
+    // Refresh Token Rotation: Delete old refresh token & issue new pair
+    await UserRefreshToken.deleteOne({ _id: session._id });
+
+    const newAccessToken = generateAccessToken(user._id.toString(), user.email);
+    const newRefreshToken = await createRefreshTokenSession(user._id.toString(), req);
+
+    setAuthCookies(res, newAccessToken, newRefreshToken);
+
+    return res.status(200).json({
+      message: "Token refreshed successfully",
+      token: newAccessToken,
+      refreshToken: newRefreshToken,
+    });
+  } catch (error: any) {
+    console.error("Refresh Token Error:", error);
+    return res.status(500).json({ message: "Failed to refresh token", error: error.message });
+  }
+};
+
 export const logout = async (req: Request, res: Response): Promise<Response | void> => {
+  try {
+    const tokenInput = req.cookies?.user_refresh_token || req.body?.refreshToken;
+    if (tokenInput) {
+      await UserRefreshToken.deleteOne({ token: tokenInput });
+    }
+  } catch (e) {}
+
   res.clearCookie("user_jwt", { httpOnly: true, sameSite: "lax", path: "/" });
+  res.clearCookie("user_refresh_token", { httpOnly: true, sameSite: "lax", path: "/" });
+
   return res.status(200).json({ message: "Logged out successfully" });
+};
+
+export const logoutAllDevices = async (req: Request, res: Response): Promise<Response | void> => {
+  try {
+    if (!req.consumerUser) return res.status(401).json({ message: "Unauthorized" });
+
+    await UserRefreshToken.deleteMany({ userId: req.consumerUser.id });
+
+    res.clearCookie("user_jwt", { httpOnly: true, sameSite: "lax", path: "/" });
+    res.clearCookie("user_refresh_token", { httpOnly: true, sameSite: "lax", path: "/" });
+
+    return res.status(200).json({ message: "Successfully logged out from all active devices" });
+  } catch (error: any) {
+    return res.status(500).json({ message: "Logout all failed", error: error.message });
+  }
+};
+
+export const getActiveSessions = async (req: Request, res: Response): Promise<Response | void> => {
+  try {
+    if (!req.consumerUser) return res.status(401).json({ message: "Unauthorized" });
+
+    const sessions = await UserRefreshToken.find({ userId: req.consumerUser.id })
+      .select("deviceInfo ipAddress createdAt expiresAt")
+      .sort("-createdAt");
+
+    return res.status(200).json({ sessions });
+  } catch (error: any) {
+    return res.status(500).json({ message: "Failed to fetch active sessions", error: error.message });
+  }
 };
 
 export const getMe = async (req: Request, res: Response): Promise<Response | void> => {
@@ -121,6 +243,7 @@ export const getMe = async (req: Request, res: Response): Promise<Response | voi
     const profiles = await Profile.find({ userId: user._id }).sort("createdAt");
 
     return res.status(200).json({
+      success: true,
       user,
       profiles,
     });

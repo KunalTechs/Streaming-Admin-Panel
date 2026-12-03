@@ -10,6 +10,7 @@ import {
     updateAdminRole,
     updatePassword,
     updateProfile,
+    getAuditLogs,
 } from "../controllers/authController.js";
 import { protect, optionalProtect } from "../middlewares/authMiddleware.js";
 import { restrictTo } from "../middlewares/roleMiddleware.js";
@@ -20,6 +21,7 @@ router.post("/register", optionalProtect, register);
 router.get("/all-admins", protect, restrictTo("superadmin"), getAllAdmins);
 router.delete("/delete-admin/:id", protect, restrictTo("superadmin"), deleteAdmin);
 router.patch("/update-role/:id", protect, restrictTo("superadmin"), updateAdminRole);
+router.get("/audit-logs", protect, restrictTo("superadmin"), getAuditLogs);
 
 router.post("/login", login);
 router.post("/refresh-token", handleRefreshToken);

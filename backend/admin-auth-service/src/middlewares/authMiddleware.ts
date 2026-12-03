@@ -10,13 +10,13 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
   try {
     let token: string | undefined;
 
-    if (req.cookies && req.cookies.jwt) {
-      token = req.cookies.jwt;
-    } else if (
+    if (
       req.headers.authorization &&
       req.headers.authorization.startsWith("Bearer")
     ) {
       token = req.headers.authorization.split(" ")[1];
+    } else if (req.cookies && req.cookies.jwt) {
+      token = req.cookies.jwt;
     }
 
     if (!token) {
@@ -49,10 +49,10 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
 export const optionalProtect = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     let token: string | undefined;
-    if (req.cookies && req.cookies.jwt) {
-      token = req.cookies.jwt;
-    } else if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
+    if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
       token = req.headers.authorization.split(" ")[1];
+    } else if (req.cookies && req.cookies.jwt) {
+      token = req.cookies.jwt;
     }
 
     if (token) {
