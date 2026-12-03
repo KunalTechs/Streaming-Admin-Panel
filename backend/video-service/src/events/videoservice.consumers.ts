@@ -41,12 +41,11 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
 
   await consumer.subscribe({
     topics: [
-      "ADMIN_CREATED",
-      "ADMIN_DELETED",
+      "admin-events",
       "category-events",
       "video-events",
     ],
-    fromBeginning: true,
+    fromBeginning: false,
   });
 
   console.log("📥 Video Service Consumer listening on separate topics...");
@@ -57,17 +56,26 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
       const payload = JSON.parse(message.value.toString());
 
       try {
-        if (topic === "ADMIN_CREATED") {
-          await prisma.admin.create({
-            data: {
-              id: payload.id,
-              username: payload.username,
-              email: payload.email,
-            },
-          });
-          console.log(`👤 Admin Synced: ${payload.username}`);
-        } else if (topic === "ADMIN_DELETED") {
-          await handleAdminDeletion(payload as AdminDeletionPayload);
+        if (topic === "admin-events") {
+          const eventName = payload.event || payload.type;
+          const data = payload.data || payload;
+          if (eventName === "ADMIN_CREATED" || eventName === "ADMIN_REGISTERED") {
+            await prisma.admin.upsert({
+              where: { id: data.id },
+              update: {
+                username: data.username,
+                email: data.email,
+              },
+              create: {
+                id: data.id,
+                username: data.username,
+                email: data.email,
+              },
+            });
+            console.log(`👤 Admin Synced from admin-events: ${data.username}`);
+          } else if (eventName === "ADMIN_DELETED") {
+            await handleAdminDeletion(data as AdminDeletionPayload);
+          }
         }
         else if (topic === "category-events") {
           const eventName = payload.event || payload.type;
@@ -87,13 +95,16 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
             const { videoId, hlsKey } = data;
 
             console.log(`🎬 Transcoding complete for ${videoId}. Updating URL...`);
-            const hlsUrl = `${process.env.CLOUDFRONT_URL || "http://localhost:9000"}/${hlsKey}`;
+            const storageBase = process.env.CLOUDFRONT_URL || "http://localhost:9000/videos";
+            const hlsUrl = `${storageBase}/${hlsKey}`;
 
             await prisma.video.update({
               where: { id: videoId },
               data: {
                 url: hlsUrl,
+                hlsUrl: hlsUrl,
                 status: "READY",
+                isProcessed: true,
               },
             });
             console.log(`✅ Video ${videoId} is now LIVE.`);

@@ -11,10 +11,53 @@ const extractS3Key = (url: string | null): string | null => {
   return url.replace(`${cloudfrontUrl}/`, "");
 };
 
+type ValidContentType = "MOVIE" | "SERIES" | "TRAILER";
+
+const normalizeContentType = (value: unknown): ValidContentType => {
+  const upper = String(value || "").trim().toUpperCase();
+  if (upper === "SERIES" || upper === "TV") return "SERIES";
+  if (upper === "TRAILER" || upper === "CLIP") return "TRAILER";
+  return "MOVIE";
+};
+
+const normalizeTags = (tags: unknown): string[] => {
+  if (Array.isArray(tags)) {
+    return tags.map((t) => String(t).trim()).filter(Boolean);
+  }
+  if (typeof tags === "string") {
+    return tags
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+  }
+  return [];
+};
+
+const parseOptionalInt = (value: unknown): number | null => {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
 // Upload Video
 export const uploadVideo = async (req: Request, res: Response): Promise<any> => {
   try {
-    const { title, adminId, categoryId, description, fileKey, thumbnailKey, tags } = req.body;
+    const {
+      title,
+      adminId,
+      categoryId,
+      description,
+      fileKey,
+      thumbnailKey,
+      tags,
+      subtitles,
+      contentType,
+      isFeatured,
+      durationLabel,
+      seriesId,
+      seasonNumber,
+      episodeNumber,
+    } = req.body;
     
     if (!fileKey) {
       return res.status(400).json({ error: "No S3 file key provided" });
@@ -27,6 +70,20 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
       return res.status(400).json({ error: "Valid Admin ID is required" });
     }
 
+    const cleanedSeriesId = seriesId ? String(seriesId).trim() : null;
+    if (cleanedSeriesId) {
+      const seriesExists = await prisma.series.findUnique({ where: { id: cleanedSeriesId } });
+      if (!seriesExists) {
+        return res.status(404).json({ error: "Selected Web Series was not found" });
+      }
+    }
+
+    // Attaching a video to a Series always classifies it under SERIES
+    const resolvedType: ValidContentType = cleanedSeriesId
+      ? "SERIES"
+      : normalizeContentType(contentType);
+    const cleanedTags = normalizeTags(tags);
+
     // Save metadata and Outbox Event atomically using Prisma Transaction
     const newVideo = await prisma.$transaction(async (tx) => {
       const video = await tx.video.create({
@@ -37,18 +94,29 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
           url: `${process.env.CLOUDFRONT_URL}/${fileKey}`,
           thumbnailUrl: thumbnailKey ? `${process.env.CLOUDFRONT_URL}/${thumbnailKey}` : null,
           categoryId: categoryId || null,
-          tags: tags || [],
+          tags: cleanedTags,
+          contentType: resolvedType,
+          isFeatured: Boolean(isFeatured),
+          durationLabel: durationLabel ? String(durationLabel).trim() : null,
+          ...(cleanedSeriesId ? { series: { connect: { id: cleanedSeriesId } } } : {}),
+          seasonNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(seasonNumber) : null,
+          episodeNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(episodeNumber) : null,
           author: {
             connectOrCreate: {
               where: { id: cleanedAdminId },
               create: {
                 id: cleanedAdminId,
                 username: req.body.adminEmail || req.user?.email || "Admin User",
-                email: req.body.adminEmail || req.user?.email || "admin@streampulse.io"
+                email: req.body.adminEmail || req.user?.email || "admin@velorix.io"
               }
             }
           },
 
+        },
+        include: {
+          series: {
+            select: { id: true, title: true, thumbnailUrl: true },
+          },
         },
       });
 
@@ -63,7 +131,13 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
             thumbnailUrl: video.thumbnailUrl,
             category: video.categoryId,
             tags: video.tags,
+            contentType: video.contentType,
+            isFeatured: video.isFeatured,
+            seriesId: video.seriesId,
+            seasonNumber: video.seasonNumber,
+            episodeNumber: video.episodeNumber,
             fileKey: video.filename,
+            subtitles: Array.isArray(subtitles) ? subtitles : [],
             adminId: cleanedAdminId,
           }
         }
@@ -89,10 +163,17 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
 export const deleteVideo = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
+    const userId = req.user?.id;
+    const role = req.user?.role;
 
-    // Find video to get the filename
+    // Find video to get the filename and author
     const video = await prisma.video.findUnique({ where: { id } });
     if (!video) return res.status(404).json({ error: "Video not found" });
+
+    // Enforce ownership: Superadmin can delete any video, Admin can delete their own uploaded video
+    if (role !== "superadmin" && video.authorId !== userId) {
+      return res.status(403).json({ error: "Permission Denied. You can only delete videos you uploaded." });
+    }
 
     // Delete file from local storage if existing
     const filePath = path.join(process.cwd(), "uploads/videos", video.filename);
@@ -128,16 +209,71 @@ export const deleteVideo = async (req: Request, res: Response): Promise<any> => 
 export const updateVideo = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
-    const { title, description, categoryId, tags } = req.body;
+    const {
+      title,
+      description,
+      categoryId,
+      tags,
+      contentType,
+      isFeatured,
+      durationLabel,
+      seriesId,
+      seasonNumber,
+      episodeNumber,
+    } = req.body;
+
+    const existing = await prisma.video.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: "Video not found" });
+    }
+
+    const cleanedSeriesId = seriesId !== undefined ? (seriesId ? String(seriesId).trim() : null) : existing.seriesId;
+    if (cleanedSeriesId) {
+      const seriesExists = await prisma.series.findUnique({ where: { id: cleanedSeriesId } });
+      if (!seriesExists) {
+        return res.status(404).json({ error: "Selected Web Series was not found" });
+      }
+    }
+
+    const resolvedType: ValidContentType = cleanedSeriesId
+      ? "SERIES"
+      : contentType !== undefined
+      ? normalizeContentType(contentType)
+      : existing.contentType;
+    const cleanedTags = tags !== undefined ? normalizeTags(tags) : (existing.tags as any);
 
     const updatedVideo = await prisma.$transaction(async (tx) => {
       const video = await tx.video.update({
         where: { id },
         data: {
-          title: title,
-          description: description,
-          categoryId: categoryId,
-          tags: tags || [],
+          title: title !== undefined ? title : existing.title,
+          description: description !== undefined ? description : existing.description,
+          categoryId: categoryId !== undefined ? categoryId || null : existing.categoryId,
+          tags: cleanedTags,
+          contentType: resolvedType,
+          isFeatured: isFeatured !== undefined ? Boolean(isFeatured) : existing.isFeatured,
+          durationLabel:
+            durationLabel !== undefined
+              ? durationLabel
+                ? String(durationLabel).trim()
+                : null
+              : existing.durationLabel,
+          seriesId: cleanedSeriesId,
+          seasonNumber:
+            resolvedType === "SERIES"
+              ? seasonNumber !== undefined
+                ? parseOptionalInt(seasonNumber)
+                : existing.seasonNumber
+              : null,
+          episodeNumber:
+            resolvedType === "SERIES"
+              ? episodeNumber !== undefined
+                ? parseOptionalInt(episodeNumber)
+                : existing.episodeNumber
+              : null,
+        },
+        include: {
+          series: { select: { id: true, title: true, thumbnailUrl: true } },
         },
       });
 
@@ -151,7 +287,12 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
             description: video.description,
             thumbnailUrl: video.thumbnailUrl,
             category: video.categoryId,
-            tags: tags || [],
+            tags: cleanedTags,
+            contentType: video.contentType,
+            isFeatured: video.isFeatured,
+            seriesId: video.seriesId,
+            seasonNumber: video.seasonNumber,
+            episodeNumber: video.episodeNumber,
             updatedAt: video.updatedAt
           }
         }
@@ -174,17 +315,35 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
   try {
     const adminId = req.user?.id;
     const role = req.user?.role;
-    const { page = 1, limit = 10, search = "", categoryId } = req.query;
+    const {
+      page = 1,
+      limit = 10,
+      search = "",
+      categoryId,
+      contentType,
+      seriesId,
+      featured,
+    } = req.query;
 
-    const p = parseInt(page as string);
-    const l = parseInt(limit as string);
+    const p = parseInt(page as string) || 1;
+    const l = parseInt(limit as string) || 10;
 
     const queryFilter: any = {
-      ...(search ? { title: { contains: search as string, mode: 'insensitive' } } : {}),
+      ...(search ? { title: { contains: search as string } } : {}),
       ...(role === "admin" && adminId ? { authorId: adminId } : {}),
       ...(categoryId ? { categoryId: categoryId as string } : {}),
+      ...(contentType ? { contentType: normalizeContentType(contentType) } : {}),
+      ...(seriesId ? { seriesId: seriesId as string } : {}),
+      ...(featured === "true" ? { isFeatured: true } : {}),
     };
 
+    const orderBy = seriesId
+      ? [
+          { seasonNumber: "asc" as const },
+          { episodeNumber: "asc" as const },
+          { createdAt: "asc" as const },
+        ]
+      : { createdAt: "desc" as const };
 
     const videos = await prisma.video.findMany({
       where: queryFilter,
@@ -194,8 +353,11 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
         author: {
           select: { username: true, email: true },
         },
+        series: {
+          select: { id: true, title: true, thumbnailUrl: true, categoryId: true },
+        },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy,
     });
 
     const total = await prisma.video.count({ where: queryFilter });
@@ -215,11 +377,22 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
 
 export const getVideoById = async (req: Request, res: Response): Promise<any> => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
     const video = await prisma.video.findUnique({
       where: { id },
       include: {
         author: { select: { username: true, email: true } },
+        series: {
+          include: {
+            episodes: {
+              orderBy: [
+                { seasonNumber: "asc" },
+                { episodeNumber: "asc" },
+                { createdAt: "asc" },
+              ],
+            },
+          },
+        },
       },
     });
 

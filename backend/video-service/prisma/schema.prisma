@@ -13,37 +13,73 @@ model Admin {
   email     String   @unique
   createdAt DateTime @default(now())
   videos    Video[]
+  series    Series[]
 }
 
-model Video {
-  id              String    @id @default(uuid())
-  title           String
-  description     String?   @db.Text
+model Series {
+  id           String   @id @default(uuid())
+  title        String
+  description  String?  @db.Text
+  thumbnailUrl String?
   tags         Json?    @default("[]")
-  
-  // Storage paths
-  url             String    // The CloudFront URL for the raw video
-  hlsUrl          String?   // The CloudFront URL for the .m3u8 playlist
-  filename        String    @unique // The S3 Key (e.g., raw-videos/uuid.mp4)
-  thumbnailUrl    String?
-  
-  // Processing state
-  isProcessed     Boolean   @default(false)
-  status          Status    @default(PENDING)
-  views           Int       @default(0)
-  
-  // Microservice Links
-  categoryId      String?   // Link to Category Service ID
-  authorId        String
-  author          Admin     @relation(fields: [authorId], references: [id])
-
-  // Timestamps
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  adminDeletedAt  DateTime? 
+  categoryId   String?
+  isFeatured   Boolean  @default(false)
+  authorId     String
+  author       Admin    @relation(fields: [authorId], references: [id])
+  episodes     Video[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@index([authorId])
   @@index([categoryId])
+}
+
+model Video {
+  id            String      @id @default(uuid())
+  title         String
+  description   String?     @db.Text
+  tags          Json?       @default("[]")
+  contentType   ContentType @default(MOVIE)
+  isFeatured    Boolean     @default(false)
+  durationLabel String?
+
+  // Series & Episode hierarchy (for Web Series / TV Shows)
+  seriesId      String?
+  series        Series?     @relation(fields: [seriesId], references: [id], onDelete: SetNull)
+  seasonNumber  Int?
+  episodeNumber Int?
+
+  // Storage paths
+  url           String // The CloudFront URL for the raw video
+  hlsUrl        String? // The CloudFront URL for the .m3u8 playlist
+  filename      String      @unique // The S3 Key (e.g., raw-videos/uuid.mp4)
+  thumbnailUrl  String?
+
+  // Processing state
+  isProcessed   Boolean     @default(false)
+  status        Status      @default(PENDING)
+  views         Int         @default(0)
+
+  // Microservice Links
+  categoryId    String? // Link to Category Service ID
+  authorId      String
+  author        Admin       @relation(fields: [authorId], references: [id])
+
+  // Timestamps
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  adminDeletedAt DateTime?
+
+  @@index([authorId])
+  @@index([categoryId])
+  @@index([contentType])
+  @@index([seriesId, seasonNumber, episodeNumber])
+}
+
+enum ContentType {
+  MOVIE
+  SERIES
+  TRAILER
 }
 
 enum Status {
@@ -70,4 +106,3 @@ model OutboxEvent {
 
   @@index([status, createdAt])
 }
-

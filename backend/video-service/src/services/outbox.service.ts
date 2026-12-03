@@ -1,5 +1,5 @@
 import prisma from "../config/prisma.js";
-import { emitVideoEvent } from "../events/videoservice.producer.js";
+import { emitVideoEvent, emitVideoDLQEvent } from "../events/videoservice.producer.js";
 
 let isPolling = false;
 
@@ -35,6 +35,14 @@ export const startOutboxPublisher = (intervalMs: number = 3000): void => {
                     await prisma.outboxEvent.update({
                         where: { id: event.id },
                         data: { status: "FAILED" },
+                    }).catch(() => {});
+
+                    await emitVideoDLQEvent({
+                        outboxEventId: event.id,
+                        aggregateId: event.aggregateId,
+                        eventType: event.eventType,
+                        payload: event.payload,
+                        error: error.message,
                     }).catch(() => {});
                 }
             }

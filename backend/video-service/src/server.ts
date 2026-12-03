@@ -3,6 +3,7 @@ import app from "./app.js";
 import prisma from "./config/prisma.js";
 import { initVideoServiceConsumers } from "./events/videoservice.consumers.js";
 import { startOutboxPublisher } from "./services/outbox.service.js";
+import { connectVideoProducer } from "./events/videoservice.producer.js";
 
 const PORT = process.env.PORT || 4002;
 
@@ -11,6 +12,9 @@ const startServer = async () => {
     // Test Database Connection
     await prisma.$connect();
     console.log("prisma is running");
+
+    // Initialize Kafka Producer once
+    await connectVideoProducer();
 
     // Start Transactional Outbox Publisher
     startOutboxPublisher(3000);

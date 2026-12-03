@@ -1,9 +1,17 @@
 import express from "express";
 import multer from "multer";
 import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey, getVideoById } from "../controllers/videoController.js";
+import { getSeriesList, getSeriesById, createSeries, updateSeries, deleteSeries } from "../controllers/seriesController.js";
 import { isSuperAdmin, verifyToken, optionalVerifyToken } from "../middleware/verifyToken.js";
 
 const router = express.Router();
+
+// Web Series / TV Shows management & catalog routes
+router.get('/series', optionalVerifyToken, getSeriesList);
+router.get('/series/:id', optionalVerifyToken, getSeriesById);
+router.post('/series', verifyToken, createSeries);
+router.put('/series/:id', verifyToken, updateSeries);
+router.delete('/series/:id', verifyToken, deleteSeries);
 
 // for public & admin get video detail by ID
 router.get('/detail/:id', optionalVerifyToken, getVideoById);
@@ -25,7 +33,7 @@ const upload = multer({ storage });
 router.post("/upload", verifyToken, upload.single("video"), uploadVideo);
 
 // for delete video
-router.delete('/:id', verifyToken, isSuperAdmin, deleteVideo);
+router.delete('/:id', verifyToken, deleteVideo);
 
 // for update video
 router.put('/:id', verifyToken, updateVideo);
