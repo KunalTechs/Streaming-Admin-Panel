@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { X, Mail, Lock, Sparkles, UserCheck, AlertCircle } from 'lucide-react';
+import { X, Mail, Lock, UserCheck, AlertCircle } from 'lucide-react';
 import { userAuthService } from '../../services/userAuth.service';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
+import { VelorixLogo } from '../common/VelorixLogo';
 
 interface UserAuthModalProps {
   isOpen: boolean;
@@ -28,8 +29,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({ isOpen, onClose, o
     try {
       if (isSignUp) {
         const res = await userAuthService.register(email, password);
-        if (res.success && res.user && res.token) {
-          login(res.user, res.token);
+        if ((res.success || res.token) && res.user) {
+          const defaultProfile = (res as any).profiles?.[0] || res.user.profiles?.[0];
+          login(res.user, res.token, defaultProfile);
           if (onSuccess) onSuccess();
           onClose();
         } else {
@@ -37,8 +39,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({ isOpen, onClose, o
         }
       } else {
         const res = await userAuthService.login(email, password);
-        if (res.success && res.user && res.token) {
-          login(res.user, res.token);
+        if ((res.success || res.token) && res.user) {
+          const defaultProfile = (res as any).profiles?.[0] || res.user.profiles?.[0];
+          login(res.user, res.token, defaultProfile);
           if (onSuccess) onSuccess();
           onClose();
         } else {
@@ -54,27 +57,27 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({ isOpen, onClose, o
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
-      <div className="relative w-full max-w-md glass-panel rounded-3xl p-8 border border-white/10 shadow-2xl overflow-hidden bg-slate-950/90">
+      <div className="relative w-full max-w-md glass-panel rounded-3xl p-8 border border-purple-500/30 shadow-2xl overflow-hidden bg-[#140719]/95 shadow-purple-950/90 text-white">
         
         {/* Close Button */}
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 p-2 rounded-full hover:bg-white/10 text-slate-400 hover:text-white transition"
+          className="absolute top-4 right-4 p-2 rounded-full hover:bg-purple-950/40 text-rose-300/60 hover:text-white transition"
         >
           <X className="w-5 h-5" />
         </button>
 
         {/* Modal Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center mx-auto mb-3 text-indigo-400">
-            <Sparkles className="w-6 h-6" />
+          <div className="flex justify-center mb-3">
+            <VelorixLogo size="lg" variant="mark" showText={false} />
           </div>
           <h2 className="text-2xl font-bold font-display text-white">
-            {isSignUp ? 'Create Cinema Account' : 'Welcome Back'}
+            {isSignUp ? 'Create Velorix Account' : 'Welcome to Velorix'}
           </h2>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-rose-200/60 mt-1">
             {isSignUp
-              ? 'Join StreamPulse for unlimited free streaming across all devices'
+              ? 'Join Velorix for unlimited free streaming across all devices'
               : 'Sign in to access your watch history and personalized profiles'}
           </p>
         </div>

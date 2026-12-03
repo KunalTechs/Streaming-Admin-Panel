@@ -20,6 +20,11 @@ export const App: React.FC = () => {
         {/* User Cinema Portal */}
         <Route path="/" element={<UserLayout />}>
           <Route index element={<HomePage />} />
+          <Route path="tv" element={<HomePage />} />
+          <Route path="movies" element={<HomePage />} />
+          <Route path="trailers" element={<HomePage />} />
+          <Route path="categories" element={<HomePage />} />
+          <Route path="watchlist" element={<HomePage />} />
           <Route path="watch/:id" element={<WatchPage />} />
           <Route path="search" element={<SearchPage />} />
         </Route>

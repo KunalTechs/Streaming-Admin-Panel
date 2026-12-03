@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 124 124" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="124" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1c0617"/>
+      <stop offset="1" stop-color="#10030b"/>
+    </linearGradient>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F3E8FF"/>
+      <stop offset="1" stop-color="#B57BFF"/>
+    </linearGradient>
+    <linearGradient id="l" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B3DFF"/>
+      <stop offset="1" stop-color="#3B1280"/>
+    </linearGradient>
+    <linearGradient id="r" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#E11D48"/>
+      <stop offset="1" stop-color="#4A0620"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="120" height="120" rx="30" fill="url(#bg)" stroke="#8B3DFF" stroke-opacity="0.35" stroke-width="2"/>
+  <g transform="translate(2, 2)">
+    <g stroke-linejoin="round" stroke-width="7">
+      <polygon points="13,25 60,59 60,100" fill="url(#l)" stroke="url(#l)"/>
+      <polygon points="107,25 60,59 60,100" fill="url(#r)" stroke="url(#r)"/>
+      <polygon points="13,25 107,25 60,59" fill="url(#t)" stroke="url(#t)"/>
+    </g>
+    <polygon points="53,29 53,46 69,37.5" fill="#6B0F2E" stroke="#6B0F2E" stroke-width="3" stroke-linejoin="round"/>
+    <g>
+      <g transform="translate(6.9 66.2) rotate(-56) scale(0.32)" opacity="0.27"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#t)"/></g>
+      <g transform="translate(13.1 78.4) rotate(-36) scale(0.39)" opacity="0.34"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#r)"/></g>
+      <g transform="translate(25.1 81.7) rotate(-73) scale(0.46)" opacity="0.40"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="#FDE7C8"/></g>
+      <g transform="translate(32.7 90.3) rotate(-56) scale(0.53)" opacity="0.46"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#t)"/></g>
+      <g transform="translate(43.4 88.4) rotate(-96) scale(0.60)" opacity="0.53"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#r)"/></g>
+      <g transform="translate(53.1 92.9) rotate(-81) scale(0.67)" opacity="0.59"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="#FDE7C8"/></g>
+      <g transform="translate(62.0 86.6) rotate(-122) scale(0.73)" opacity="0.66"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#t)"/></g>
+      <g transform="translate(73.6 86.4) rotate(-104) scale(0.80)" opacity="0.72"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#r)"/></g>
+      <g transform="translate(81.3 76.2) rotate(-141) scale(0.87)" opacity="0.79"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="#FDE7C8"/></g>
+      <g transform="translate(94.3 70.8) rotate(-120) scale(0.94)" opacity="0.85"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="url(#t)"/></g>
+      <g transform="translate(101.3 56.9) rotate(-153) scale(1.01)" opacity="0.91"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="#FDE7C8"/></g>
+      <g transform="translate(115.1 46.4) rotate(-130) scale(1.08)" opacity="0.98"><path d="M0 -7 L3 -11 C8 -4 6 4 0 10 C-6 4 -8 -4 -3 -11 Z" fill="#FDE7C8"/></g>
+    </g>
+  </g>
+</svg>

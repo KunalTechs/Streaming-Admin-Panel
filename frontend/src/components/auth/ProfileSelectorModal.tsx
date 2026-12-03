@@ -119,7 +119,11 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
                     )}
 
                     <div className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-indigo-500/30 group-hover:border-indigo-400 mb-3 shadow-md">
-                      <img src={prof.avatar} alt={prof.name} className="w-full h-full object-cover" />
+                      <img
+                        src={prof.avatar || (prof as any).avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'}
+                        alt={prof.name}
+                        className="w-full h-full object-cover"
+                      />
                       {isActive && (
                         <div className="absolute inset-0 bg-indigo-600/30 flex items-center justify-center">
                           <Check className="w-8 h-8 text-white drop-shadow-md" />
