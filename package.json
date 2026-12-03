@@ -4,6 +4,11 @@
   "version": "1.0.0",
   "description": "Enterprise Video Streaming Microservices Platform & Admin Panel",
   "scripts": {
+    "test:api": "node test-postman-suite.js",
+    "dev": "node start-services.js",
+    "dev:backend": "node start-services.js --backend-only",
+    "start": "node start-services.js",
+    "start:backend": "node start-services.js --backend-only",
     "start:frontend": "npm run dev --prefix frontend",
     "start:gateway": "npm run dev --prefix backend/api-gateway",
     "start:auth": "npm run dev --prefix backend/admin-auth-service",
