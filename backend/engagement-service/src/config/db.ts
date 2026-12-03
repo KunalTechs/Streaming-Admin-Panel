@@ -15,7 +15,7 @@ export const dbPool = mysql.createPool({
 
 export const initDB = async (): Promise<void> => {
     try {
-        const query = `
+        await dbPool.query(`
             CREATE TABLE IF NOT EXISTS video_progress (
                 user_id VARCHAR(255) NOT NULL,
                 video_id VARCHAR(255) NOT NULL,
@@ -23,11 +23,37 @@ export const initDB = async (): Promise<void> => {
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 PRIMARY KEY (user_id, video_id)
             );
-        `;
-        await dbPool.query(query);
+        `);
         console.log("✅ video_progress table initialized in MySQL");
+
+        await dbPool.query(`
+            CREATE TABLE IF NOT EXISTS user_watchlist (
+                profile_id VARCHAR(255) NOT NULL,
+                video_id VARCHAR(255) NOT NULL,
+                title VARCHAR(500) NULL,
+                description TEXT NULL,
+                thumbnail_url TEXT NULL,
+                hls_url TEXT NULL,
+                url TEXT NULL,
+                tags JSON NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (profile_id, video_id)
+            );
+        `);
+        console.log("✅ user_watchlist table initialized in MySQL");
+
+        await dbPool.query(`
+            CREATE TABLE IF NOT EXISTS video_reactions (
+                video_id VARCHAR(255) NOT NULL,
+                profile_id VARCHAR(255) NOT NULL,
+                emoji_key VARCHAR(32) NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (video_id, profile_id)
+            );
+        `);
+        console.log("✅ video_reactions table initialized in MySQL");
     } catch (err) {
         const error = err as Error;
-        console.error("❌ Failed to initialize video_progress DB table:", error.message);
+        console.error("❌ Failed to initialize engagement DB tables:", error.message);
     }
 };

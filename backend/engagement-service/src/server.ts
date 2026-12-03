@@ -6,6 +6,7 @@ import { startBatchWriterWorker } from "./events/engagement.batch.worker.js";
 
 dotenv.config();
 
+// Service Port
 const PORT: number = parseInt(process.env.PORT || "4006", 10);
 
 const startServer = async (): Promise<void> => {
@@ -20,12 +21,9 @@ const startServer = async (): Promise<void> => {
             console.warn("⚠️ Engagement Kafka Producer Warning:", error.message);
         }
 
-        try {
-            await startBatchWriterWorker();
-        } catch (err) {
-            const error = err as Error;
-            console.warn("⚠️ Engagement Batch Writer Worker Warning:", error.message);
-        }
+        startBatchWriterWorker().catch((err: any) => {
+            console.warn("⚠️ Engagement Batch Writer Worker Warning:", err.message);
+        });
 
         app.listen(PORT, () => {
             console.log(`🚀 Engagement Service listening on port ${PORT}`);
