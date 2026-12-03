@@ -4,11 +4,29 @@ import { UserAuthResponse, UserProfile } from '../types/userAuth.types';
 export const userAuthService = {
   async register(email: string, password: string): Promise<UserAuthResponse> {
     const res = await apiClient.post<UserAuthResponse>('/user-auth/register', { email, password });
+    if (res.data.refreshToken) {
+      localStorage.setItem('user_refresh_token', res.data.refreshToken);
+    }
     return res.data;
   },
 
   async login(email: string, password: string): Promise<UserAuthResponse> {
     const res = await apiClient.post<UserAuthResponse>('/user-auth/login', { email, password });
+    if (res.data.refreshToken) {
+      localStorage.setItem('user_refresh_token', res.data.refreshToken);
+    }
+    return res.data;
+  },
+
+  async refreshToken(): Promise<UserAuthResponse> {
+    const storedRefreshToken = localStorage.getItem('user_refresh_token');
+    const res = await apiClient.post<UserAuthResponse>('/user-auth/refresh', { refreshToken: storedRefreshToken });
+    if (res.data.token) {
+      localStorage.setItem('user_token', res.data.token);
+    }
+    if (res.data.refreshToken) {
+      localStorage.setItem('user_refresh_token', res.data.refreshToken);
+    }
     return res.data;
   },
 
@@ -28,6 +46,15 @@ export const userAuthService = {
   },
 
   async logout(): Promise<void> {
-    await apiClient.post('/user-auth/logout');
+    const storedRefreshToken = localStorage.getItem('user_refresh_token');
+    await apiClient.post('/user-auth/logout', { refreshToken: storedRefreshToken });
+    localStorage.removeItem('user_token');
+    localStorage.removeItem('user_refresh_token');
+  },
+
+  async logoutAllDevices(): Promise<void> {
+    await apiClient.post('/user-auth/logout-all');
+    localStorage.removeItem('user_token');
+    localStorage.removeItem('user_refresh_token');
   }
 };

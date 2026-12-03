@@ -4,6 +4,7 @@ export interface SearchItem {
   description?: string;
   thumbnailUrl?: string;
   category?: string;
+  categoryName?: string;
   tags?: string[];
   score?: number;
   highlights?: Record<string, string[]>;

@@ -16,6 +16,7 @@ export interface UserAuthResponse {
   success: boolean;
   message?: string;
   token?: string;
+  refreshToken?: string;
   user?: ConsumerUser;
 }
 
