@@ -60,7 +60,7 @@ export const HotstarClipsRow: React.FC<HotstarClipsRowProps> = ({ title, clips }
             >
               <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-[#170615] border border-purple-500/15 group-hover/clip:border-purple-400/45 shadow-md group-hover/clip:shadow-[0_16px_36px_rgba(139,61,255,0.22)] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]">
                 <img
-                  src={clip.thumbnailUrl}
+                  src={clip.thumbnailUrl || '/velorix-backdrop-fallback.svg'}
                   alt={clip.title}
                   className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/clip:scale-105"
                   loading="lazy"

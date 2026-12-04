@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { Play, Plus, Check, Bookmark } from 'lucide-react';
 import { Video } from '../../types/video.types';
+import { VideoReactionSummary } from '../../types/engagement.types';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
 import { resolveViewerProfileId, useWatchlistStore } from '../../store/useWatchlistStore';
 
@@ -11,6 +12,9 @@ interface HotstarMovieCardProps {
   rank?: number;
   badge?: string;
   landscape?: boolean;
+  progressPercent?: number;
+  progressLabel?: string;
+  reactionSummary?: VideoReactionSummary;
 }
 
 interface PopupCoords {
@@ -24,6 +28,9 @@ export const HotstarMovieCard: React.FC<HotstarMovieCardProps> = ({
   video,
   badge,
   landscape = false,
+  progressPercent,
+  progressLabel,
+  reactionSummary,
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const openTimerRef = useRef<number | null>(null);
@@ -156,10 +163,15 @@ export const HotstarMovieCard: React.FC<HotstarMovieCardProps> = ({
   };
 
   const defaultThumbnail = landscape
-    ? 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=800&q=80'
-    : 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=600&q=80';
+    ? '/velorix-backdrop-fallback.svg'
+    : '/velorix-poster-fallback.svg';
 
   const posterImg = video.thumbnailUrl || defaultThumbnail;
+  const hoverBannerImg = video.backdropUrl || video.thumbnailUrl || '/velorix-backdrop-fallback.svg';
+  const displayYear = video.releaseYear || (video.createdAt ? new Date(video.createdAt).getFullYear() : null);
+  const displayRating = video.maturityRating || 'U/A 13+';
+  const displayResolution = video.maxResolution || (video.status === 'READY' ? 'HLS ABR' : video.status || 'Processing');
+  const matchPercent = reactionSummary && reactionSummary.total > 0 ? reactionSummary.matchPercent : null;
 
   return (
     <div
@@ -202,14 +214,27 @@ export const HotstarMovieCard: React.FC<HotstarMovieCardProps> = ({
           )}
 
           {/* Bottom Title Bar for Base View */}
-          <div className="absolute bottom-0 inset-x-0 p-3 bg-gradient-to-t from-[#10030b] via-[#10030b]/85 to-transparent">
+          <div className="absolute bottom-0 inset-x-0 p-3 bg-gradient-to-t from-[#10030b] via-[#10030b]/85 to-transparent space-y-1">
             <h3 className="text-xs sm:text-sm font-bold text-white truncate drop-shadow-md">
               {video.title}
             </h3>
-            {video.tags && video.tags.length > 0 && (
-              <p className="text-[10px] text-rose-100/60 truncate mt-0.5">
+            {progressLabel ? (
+              <p className="text-[10px] font-semibold text-[#FDE7C8] truncate">{progressLabel}</p>
+            ) : video.tags && video.tags.length > 0 ? (
+              <p className="text-[10px] text-rose-100/60 truncate">
                 {video.tags.slice(0, 2).join(' • ')}
               </p>
+            ) : displayYear ? (
+              <p className="text-[10px] text-rose-100/50 truncate">{displayYear} • {displayRating}</p>
+            ) : null}
+
+            {typeof progressPercent === 'number' && progressPercent > 0 && (
+              <div className="w-full h-1 rounded-full bg-white/20 overflow-hidden mt-1">
+                <div
+                  className="h-full bg-gradient-to-r from-[#8B3DFF] via-[#E11D48] to-[#FDE7C8]"
+                  style={{ width: `${Math.min(100, Math.max(4, progressPercent))}%` }}
+                />
+              </div>
             )}
           </div>
         </div>
@@ -249,7 +274,7 @@ export const HotstarMovieCard: React.FC<HotstarMovieCardProps> = ({
               {/* Top Preview Banner */}
               <div className="relative aspect-video w-full bg-[#10030b] overflow-hidden">
                 <img
-                  src={posterImg}
+                  src={hoverBannerImg}
                   alt={video.title}
                   style={{
                     transform: isVisible ? 'scale(1.04)' : 'scale(1)',
@@ -271,7 +296,7 @@ export const HotstarMovieCard: React.FC<HotstarMovieCardProps> = ({
                     onClick={() => navigate(`/watch/${video.id}`)}
                     className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] hover:brightness-110 text-white font-extrabold text-xs shadow-lg shadow-black/70 transition-transform duration-200 hover:scale-[1.03] active:scale-[0.98] border border-white/20"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" /> Watch Now
+                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" /> {progressLabel ? 'Resume' : 'Watch Now'}
                   </button>
 
                   <button
@@ -294,25 +319,37 @@ export const HotstarMovieCard: React.FC<HotstarMovieCardProps> = ({
                   {video.title}
                 </h4>
 
-                {/* Metadata Badges */}
+                {/* Dynamic Metadata Badges */}
                 <div className="flex items-center flex-wrap gap-2 text-[11px] text-rose-100/75 font-medium">
-                  <span className="text-emerald-400 font-extrabold">98% Match</span>
+                  {matchPercent !== null ? (
+                    <span className="text-emerald-400 font-extrabold">{matchPercent}% Match</span>
+                  ) : (
+                    <span className="text-purple-300 font-bold">
+                      {video.views && video.views > 0 ? `${video.views} views` : 'New Release'}
+                    </span>
+                  )}
                   <span className="text-white/30">•</span>
                   <span className="px-1.5 py-0.5 rounded border border-rose-400/30 bg-rose-950/40 text-[10px] text-rose-200 font-bold">
-                    U/A 13+
+                    {displayRating}
                   </span>
-                  <span className="text-white/30">•</span>
-                  <span className="text-purple-300 font-semibold">HLS ABR</span>
+                  {displayYear && (
+                    <>
+                      <span className="text-white/30">•</span>
+                      <span>{displayYear}</span>
+                    </>
+                  )}
                   <span className="text-white/30">•</span>
                   <span className="px-1.5 py-0.5 rounded border border-[#FDE7C8]/30 bg-[#FDE7C8]/10 text-[10px] text-[#FDE7C8] font-bold">
-                    4K
+                    {displayResolution}
                   </span>
                 </div>
 
                 {/* Synopsis */}
-                <p className="text-xs text-rose-100/65 line-clamp-2 leading-relaxed">
-                  {video.description || 'Watch now in high-definition HLS streaming on Velorix.'}
-                </p>
+                {video.description ? (
+                  <p className="text-xs text-rose-100/65 line-clamp-2 leading-relaxed">
+                    {video.description}
+                  </p>
+                ) : null}
 
                 {/* Tags / Genres */}
                 {video.tags && video.tags.length > 0 && (

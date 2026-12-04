@@ -1,25 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useSearchParams, Link } from 'react-router-dom';
-import { 
-  Film, 
-  Tv, 
-  Clapperboard, 
-  LayoutGrid, 
-  Sparkles, 
-  Play, 
-  Plus, 
-  Check, 
-  Flame, 
+import {
+  Film,
+  Tv,
+  Clapperboard,
+  LayoutGrid,
+  Play,
   Layers,
-  Compass,
   ArrowRight,
   Bookmark,
-  Trash2
+  Trash2,
+  ShieldCheck,
 } from 'lucide-react';
 import { videoService } from '../../services/video.service';
 import { categoryService } from '../../services/category.service';
-import { Series, Video } from '../../types/video.types';
+import { engagementService } from '../../services/engagement.service';
+import { KIDS_ALLOWED_RATINGS, PublicEditorialCollection, Series, Video } from '../../types/video.types';
 import { Category } from '../../types/category.types';
+import { ContinueWatchingItem, VideoReactionSummary } from '../../types/engagement.types';
 import { HotstarHeroBanner } from '../../components/home/HotstarHeroBanner';
 import { HotstarTop10Row } from '../../components/home/HotstarTop10Row';
 import { HotstarRow } from '../../components/home/HotstarRow';
@@ -27,21 +25,55 @@ import { HotstarClipsRow, ClipItem } from '../../components/home/HotstarClipsRow
 import { useUserAuthStore } from '../../store/useUserAuthStore';
 import { resolveViewerProfileId, useWatchlistStore } from '../../store/useWatchlistStore';
 
+const formatTimeMMSS = (seconds: number): string => {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+};
+
+const sortByViewsDesc = (items: Video[]): Video[] =>
+  [...items].sort((a, b) => {
+    const viewDiff = (b.views || 0) - (a.views || 0);
+    if (viewDiff !== 0) return viewDiff;
+    return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+  });
+
+const isActiveHeroFeature = (item: { isFeatured?: boolean; heroExpireAt?: string | null }): boolean => {
+  if (!item.isFeatured) return false;
+  if (!item.heroExpireAt) return true;
+  const exp = new Date(item.heroExpireAt).getTime();
+  return Number.isNaN(exp) || exp > Date.now();
+};
+
+const prioritizeFeatured = (items: Video[]): Video[] => [
+  ...items.filter(isActiveHeroFeature),
+  ...items.filter((i) => !isActiveHeroFeature(i)),
+];
+
 export const HomePage: React.FC = () => {
   const [videos, setVideos] = useState<Video[]>([]);
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
+  const [reactionSummaries, setReactionSummaries] = useState<Record<string, VideoReactionSummary>>({});
+  const [merchHeroSlides, setMerchHeroSlides] = useState<Video[]>([]);
+  const [editorialCollections, setEditorialCollections] = useState<PublicEditorialCollection[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [loading, setLoading] = useState(true);
 
   const { user, activeProfile } = useUserAuthStore();
   const viewerProfileId = resolveViewerProfileId(activeProfile?._id, user?.id);
-  const { items: watchlistItems, fetchWatchlist, removeFromWatchlist, loading: watchlistLoading } = useWatchlistStore();
+  const { items: watchlistItems, fetchWatchlist, removeFromWatchlist, loading: watchlistLoading } =
+    useWatchlistStore();
 
   const location = useLocation();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
 
-  // Determine active view mode
   const filterParam = searchParams.get('filter');
   const pathSegment = location.pathname.replace(/^\//, '');
   const activeTab =
@@ -52,284 +84,54 @@ export const HomePage: React.FC = () => {
 
   useEffect(() => {
     fetchWatchlist(viewerProfileId);
+    engagementService
+      .getContinueWatching(viewerProfileId)
+      .then((res) => {
+        if (res?.success) setContinueWatching(res.items || []);
+      })
+      .catch(() => {});
   }, [viewerProfileId, fetchWatchlist]);
 
   useEffect(() => {
-    const fetchData = async () => {
+    const fetchCatalog = async () => {
       try {
         setLoading(true);
-        const [vRes, cRes, sRes] = await Promise.all([
-          videoService.getVideos(1, 50, '', ''),
+        const [vRes, cRes, sRes, rRes, mRes] = await Promise.all([
+          videoService.getVideos(1, 100, '', '', { publishedOnly: true }),
           categoryService.getCategories(),
-          videoService.getSeriesList().catch(() => ({ series: [] })),
+          videoService.getSeriesList({ publishedOnly: true }).catch(() => ({ series: [] })),
+          engagementService.getReactionSummaries().catch(() => ({ success: false, summaries: {} })),
+          videoService
+            .getHomeMerchandising()
+            .catch(() => ({ success: false, heroSlides: [], collections: [] })),
         ]);
 
-        const dbVideos = vRes.videos || [];
-        setVideos(dbVideos);
+        setVideos(vRes.videos || []);
         setCategories(cRes.categories || []);
         setSeriesList(sRes.series || []);
+        if (rRes?.summaries) {
+          setReactionSummaries(rRes.summaries);
+        }
+        if (mRes?.success) {
+          setMerchHeroSlides(mRes.heroSlides || []);
+          setEditorialCollections(mRes.collections || []);
+        }
       } catch (err) {
         console.error('Failed to load streaming catalog', err);
       } finally {
         setLoading(false);
       }
     };
-    fetchData();
+
+    fetchCatalog();
   }, []);
 
-  // -------------------------------------------------------------
-  // Curated Content Matching User's Hotstar Screenshots
-  // -------------------------------------------------------------
+  const isKidsProfile = Boolean(activeProfile?.isKids);
 
-  // Curated TV Shows / Web Series (Matching Screenshot 1 & 4)
-  const curatedTvShows: Video[] = [
-    {
-      id: 'tv-soty-after-dark',
-      title: 'Student of the Year: After Dark',
-      description: "The queen bee of St. Teresa's is found dead in a frozen lake, and the girl has also gone viral. Her twin is determined to uncover the truth, no matter the cost.",
-      filename: 'soty_after_dark.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Hotstar Specials', 'Web Series', 'Thriller', 'Mystery', 'Young Adult'],
-      status: 'READY',
-      views: 148200,
-      createdAt: '2026-01-15T00:00:00Z',
-    },
-    {
-      id: 'tv-hanuman-s7',
-      title: 'The Legend of Hanuman (Season 7)',
-      description: 'The divine saga of Lord Hanuman continues as cosmic battles unfold against demonic warlords in defense of dharma.',
-      filename: 'legend_of_hanuman.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Animation', 'Mythology', 'Hotstar Specials', 'Season 7'],
-      status: 'READY',
-      views: 392100,
-      createdAt: '2026-02-10T00:00:00Z',
-    },
-    {
-      id: 'tv-jinn-ki-raat',
-      title: 'Jinn Ki Raat',
-      description: 'When night falls in an ancient mansion, restless supernatural forces break their ancient seals to claim revenge.',
-      filename: 'jinn_ki_raat.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1509248961158-e54f6934749c?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Horror', 'Supernatural', 'Free For You', 'Web Series'],
-      status: 'READY',
-      views: 94000,
-      createdAt: '2026-02-01T00:00:00Z',
-    },
-    {
-      id: 'tv-andhi-vishwas-s2',
-      title: 'Aandhi-Vishwas (Season 2)',
-      description: 'A relentless investigative journalist uncovers a syndicate operating behind miraculous superstitions in northern India.',
-      filename: 'andhi_vishwas.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Crime', 'Investigation', 'Drama', 'Free For You'],
-      status: 'READY',
-      views: 210000,
-      createdAt: '2026-01-20T00:00:00Z',
-    },
-    {
-      id: 'tv-bigg-boss',
-      title: 'Bigg Boss: All Stars Arena',
-      description: 'Celebrities locked inside an ultra-modern monitored house with drama, mind games, and daily eliminations.',
-      filename: 'bigg_boss.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Reality TV', 'Entertainment', 'Daily Episodes'],
-      status: 'READY',
-      views: 520000,
-      createdAt: '2026-03-01T00:00:00Z',
-    },
-    {
-      id: 'tv-roadies-rebirth',
-      title: 'Roadies Rebirth',
-      description: 'Gang leaders lead young contenders through extreme outdoor challenges, mental grit tests, and high-octane votes.',
-      filename: 'roadies.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Adventure', 'Reality', 'Youth'],
-      status: 'READY',
-      views: 310000,
-      createdAt: '2026-02-14T00:00:00Z',
-    },
-    {
-      id: 'tv-dhamaal-pati-patni',
-      title: 'Dhamaal Pati Patni Aur Panga',
-      description: 'A hilarious comedy of errors as two eccentric suburban families clash over an inherited vacation resort.',
-      filename: 'dhamaal_pati.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1517486808906-6ca8b3f04846?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Comedy', 'Family', 'Sitcom'],
-      status: 'READY',
-      views: 185000,
-      createdAt: '2026-01-28T00:00:00Z',
-    },
-    {
-      id: 'tv-alibaba',
-      title: 'Ali Baba Aur 40 Bhoot',
-      description: 'An adventurous modern fantasy where an ordinary mechanic discovers a mystical treasure guarded by paranormal apparitions.',
-      filename: 'alibaba.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Fantasy', 'Action', 'Mystery'],
-      status: 'READY',
-      views: 140000,
-      createdAt: '2026-02-05T00:00:00Z',
-    },
-  ];
-
-  // Curated Feature-Length Movies
-  const curatedMovies: Video[] = [
-    {
-      id: 'mov-extraction-2',
-      title: 'Extraction 2: Deadly Mission',
-      description: 'Tyler Rake undertakes another deadly mission to rescue the battered family of a ruthless Georgian gangster from a high-security prison.',
-      filename: 'extraction2.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Action', 'Thriller', 'Blockbuster', '4K Ultra HD'],
-      status: 'READY',
-      views: 890000,
-      createdAt: '2026-02-20T00:00:00Z',
-    },
-    {
-      id: 'mov-mugen-train',
-      title: 'Demon Slayer: The Movie Mugen Train',
-      description: "Tanjiro, Zenitsu, and Inosuke board the mysterious Infinity Train alongside Flame Hashira Kyojuro Rengoku to face Enmu and Upper Rank 3 Akaza.",
-      filename: 'mugen_train.mp4',
-      url: videos.find(v => v.title.toLowerCase().includes('demon slayer'))?.hlsUrl || videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Anime', 'Action', 'Adventure', 'Dark Fantasy'],
-      status: 'READY',
-      views: 740000,
-      createdAt: '2026-02-18T00:00:00Z',
-    },
-    {
-      id: 'mov-avengers-encore',
-      title: 'Avengers: Endgame Encore',
-      description: 'The epic finale to the Infinity Saga. Earth’s mightiest heroes assemble one last time across the timeline to restore the universe.',
-      filename: 'avengers_encore.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1635805737707-575885ab0820?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Marvel', 'Superhero', 'Blockbuster', 'Sci-Fi'],
-      status: 'READY',
-      views: 995000,
-      createdAt: '2026-01-10T00:00:00Z',
-    },
-    {
-      id: 'mov-koi-mil-gaya',
-      title: 'Koi... Mil Gaya (Remastered 4K)',
-      description: 'Rohit and Nisha discover an extraterrestrial being named Jadoo whose arrival turns their lives upside down with extraordinary powers.',
-      filename: 'koi_mil_gaya.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Sci-Fi', 'Classic', 'Hindi Cinema', 'Family'],
-      status: 'READY',
-      views: 430000,
-      createdAt: '2026-01-05T00:00:00Z',
-    },
-    {
-      id: 'mov-queen',
-      title: 'Queen of the Highway',
-      description: 'A young spirited bride embarks on an unexpected solo honeymoon across Europe after her wedding is suddenly cancelled.',
-      filename: 'queen.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Drama', 'Comedy', 'Empowerment'],
-      status: 'READY',
-      views: 310000,
-      createdAt: '2026-02-11T00:00:00Z',
-    },
-    {
-      id: 'mov-sattendru',
-      title: 'Sattendru Maarudhu Vaanilai',
-      description: 'A poetic romantic saga set in the lush coastal towns of south India celebrating unrequited love and second chances.',
-      filename: 'sattendru.mp4',
-      url: videos[0]?.hlsUrl || videos[0]?.url || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?auto=format&fit=crop&w=1200&q=80',
-      tags: ['Romance', 'Drama', 'Musical'],
-      status: 'READY',
-      views: 260000,
-      createdAt: '2026-01-14T00:00:00Z',
-    },
-  ];
-
-  // Curated High-Octane Clips & Trailers (Matching Screenshot 4: "The World of Ramayana")
-  const ramayanaTrailers: ClipItem[] = [
-    {
-      id: 'clip-ram-1',
-      title: 'Introducing the Cast of Ramayana: Epic Character Reveals',
-      duration: '3m',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-mugen-train',
-    },
-    {
-      id: 'clip-ram-2',
-      title: 'Rama - Our Protector, Our Hero! Character Teaser',
-      duration: '2m',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-mugen-train',
-    },
-    {
-      id: 'clip-ram-3',
-      title: "Namit Malhotra's Ramayana - Official Theatrical Trailer (Hindi)",
-      duration: '4m',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-extraction-2',
-    },
-    {
-      id: 'clip-ram-4',
-      title: 'Ramayana: Jai Jai Ram (Official Anthem Song Video)',
-      duration: '2m',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-avengers-encore',
-    },
-    {
-      id: 'clip-ram-5',
-      title: 'The Vision of Ramayana: Behind The Scenes 8K Virtual Production',
-      duration: '6m',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-mugen-train',
-    },
-  ];
-
-  const blockbusterTrailers: ClipItem[] = [
-    {
-      id: 'clip-bb-1',
-      title: 'Extraction 2: Behind The Scenes 21-Minute One-Shot Prison Break',
-      duration: '4m 15s',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-extraction-2',
-    },
-    {
-      id: 'clip-bb-2',
-      title: 'Avengers Doomsday: First Official Teaser Breakdown & Multiverse Incursions',
-      duration: '3m 20s',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1635805737707-575885ab0820?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-avengers-encore',
-    },
-    {
-      id: 'clip-bb-3',
-      title: 'Demon Slayer: Mugen Train - Akaza vs Rengoku Full Battle Theme',
-      duration: '5m 45s',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-mugen-train',
-    },
-    {
-      id: 'clip-bb-4',
-      title: 'The Making of Action Cinema: Visual Effects & Sound Design Masterclass',
-      duration: '6m 10s',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=800&q=80',
-      videoId: videos[0]?.id || 'mov-extraction-2',
-    },
-  ];
-
-  // -------------------------------------------------------------
-  // Data Filtering by Section (Movies vs Web Series/TV vs Trailers)
-  // -------------------------------------------------------------
+  const isAllowedForProfile = (item: { maturityRating?: string }): boolean => {
+    if (!isKidsProfile) return true;
+    return KIDS_ALLOWED_RATINGS.has(item.maturityRating || 'U/A 13+');
+  };
 
   const isVideoTrailer = (v: Video): boolean => {
     if (v.contentType === 'TRAILER') return true;
@@ -347,334 +149,401 @@ export const HomePage: React.FC = () => {
 
   const isVideoMovie = (v: Video): boolean => !isVideoTrailer(v) && !isVideoSeries(v);
 
-  // Convert grouped Web Series containers into one flagship card pointing to Episode 1
-  const seriesCards: Video[] = seriesList
-    .filter((s) => (s.episodes?.length || 0) > 0)
-    .map((s) => {
-      const episodes = s.episodes || [];
-      const leadEpisode = episodes.find((e) => e.status === 'READY') || episodes[0];
-      const epCount = episodes.length;
-      const seasonsCount = new Set(episodes.map((e) => e.seasonNumber || 1)).size;
-      const baseTags = Array.isArray(s.tags) && s.tags.length > 0 ? s.tags : ['Web Series'];
+  // Enforce Kids profile maturity gate on all catalog videos
+  const visibleVideos = useMemo(
+    () => videos.filter(isAllowedForProfile),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [videos, isKidsProfile]
+  );
 
-      return {
-        id: leadEpisode.id,
-        title: s.title,
-        description: s.description || leadEpisode.description,
-        filename: leadEpisode.filename,
-        url: leadEpisode.hlsUrl || leadEpisode.url,
-        hlsUrl: leadEpisode.hlsUrl,
-        thumbnailUrl: s.thumbnailUrl || leadEpisode.thumbnailUrl,
-        categoryId: s.categoryId || leadEpisode.categoryId,
-        contentType: 'SERIES' as const,
-        isFeatured: Boolean(s.isFeatured || leadEpisode.isFeatured),
-        seriesId: s.id,
-        tags: [...baseTags, `${seasonsCount} Season${seasonsCount > 1 ? 's' : ''}`, `${epCount} Ep`],
-        status: leadEpisode.status,
-        views: episodes.reduce((acc, ep) => acc + (ep.views || 0), 0),
-        createdAt: s.createdAt,
+  // Convert grouped Web Series containers into flagship Series Cards pointing to Episode 1
+  const seriesCards: Video[] = useMemo(() => {
+    return seriesList
+      .filter((s) => (s.episodes?.length || 0) > 0 && isAllowedForProfile(s))
+      .map((s) => {
+        const episodes = (s.episodes || []).filter(isAllowedForProfile);
+        const leadEpisode = episodes.find((e) => e.status === 'READY') || episodes[0];
+        if (!leadEpisode) return null;
+
+        const epCount = episodes.length;
+        const seasonsCount = new Set(episodes.map((e) => e.seasonNumber || 1)).size;
+        const baseTags = Array.isArray(s.tags) && s.tags.length > 0 ? s.tags : ['Web Series'];
+
+        return {
+          id: leadEpisode.id,
+          title: s.title,
+          description: s.description || leadEpisode.description,
+          filename: leadEpisode.filename,
+          url: leadEpisode.hlsUrl || leadEpisode.url,
+          hlsUrl: leadEpisode.hlsUrl,
+          thumbnailUrl: s.thumbnailUrl || leadEpisode.thumbnailUrl,
+          backdropUrl: s.backdropUrl || leadEpisode.backdropUrl,
+          releaseYear: s.releaseYear || leadEpisode.releaseYear,
+          maturityRating: s.maturityRating || leadEpisode.maturityRating,
+          maxResolution: leadEpisode.maxResolution,
+          audioLanguages: leadEpisode.audioLanguages,
+          subtitleLanguages: leadEpisode.subtitleLanguages,
+          durationLabel: `${seasonsCount} Season${seasonsCount > 1 ? 's' : ''} • ${epCount} Ep`,
+          categoryId: s.categoryId || leadEpisode.categoryId,
+          contentType: 'SERIES' as const,
+          isFeatured: Boolean(s.isFeatured || leadEpisode.isFeatured),
+          heroExpireAt: s.heroExpireAt || leadEpisode.heroExpireAt || null,
+          seriesId: s.id,
+          tags: baseTags,
+          status: leadEpisode.status,
+          views: episodes.reduce((acc, ep) => acc + (ep.views || 0), 0),
+          createdAt: s.createdAt,
+        } as Video;
+      })
+      .filter((card): card is Video => card !== null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seriesList, isKidsProfile]);
+
+  const dbMovies = useMemo(() => visibleVideos.filter(isVideoMovie), [visibleVideos]);
+  const standaloneSeriesVideos = useMemo(
+    () => visibleVideos.filter((v) => isVideoSeries(v) && !v.seriesId),
+    [visibleVideos]
+  );
+  const allSeriesItems = useMemo(
+    () => [...seriesCards, ...standaloneSeriesVideos],
+    [seriesCards, standaloneSeriesVideos]
+  );
+  const dbTrailers = useMemo(() => visibleVideos.filter(isVideoTrailer), [visibleVideos]);
+
+  const trailerClips: ClipItem[] = useMemo(
+    () =>
+      dbTrailers.map((v) => ({
+        id: `trailer-${v.id}`,
+        title: v.title,
+        duration: v.durationLabel || 'Trailer',
+        thumbnailUrl: v.backdropUrl || v.thumbnailUrl || '/velorix-backdrop-fallback.svg',
+        videoId: v.id,
+      })),
+    [dbTrailers]
+  );
+
+  // Real Top 10 Rankings (sorted strictly by views DESC, then newest)
+  const allPlayableCatalog = useMemo(() => [...dbMovies, ...allSeriesItems], [dbMovies, allSeriesItems]);
+  const top10Home = useMemo(() => sortByViewsDesc(allPlayableCatalog).slice(0, 10), [allPlayableCatalog]);
+  const top10Movies = useMemo(() => sortByViewsDesc(dbMovies).slice(0, 10), [dbMovies]);
+  const top10Series = useMemo(() => sortByViewsDesc(allSeriesItems).slice(0, 10), [allSeriesItems]);
+
+  // Hero Billboards (featured first, real data only)
+  const heroMovies = useMemo(() => prioritizeFeatured(dbMovies).slice(0, 5), [dbMovies]);
+  const heroTv = useMemo(() => prioritizeFeatured(allSeriesItems).slice(0, 5), [allSeriesItems]);
+  const heroGeneral = useMemo(() => {
+    const curated = merchHeroSlides.filter(isAllowedForProfile);
+    if (curated.length > 0) return curated;
+    return prioritizeFeatured([...allPlayableCatalog, ...dbTrailers]).slice(0, 5);
+  }, [merchHeroSlides, allPlayableCatalog, dbTrailers, isKidsProfile]);
+
+  // Continue Watching resolved against visible catalog
+  const { continueWatchingVideos, progressMap } = useMemo(() => {
+    const videoById = new Map(visibleVideos.map((v) => [v.id, v]));
+    const resolved: Video[] = [];
+    const pMap: Record<string, { progressPercent: number; progressLabel: string }> = {};
+
+    for (const entry of continueWatching) {
+      const vid = videoById.get(entry.videoId);
+      if (!vid) continue;
+      resolved.push(vid);
+      const durationSecs = entry.durationSeconds || vid.durationSeconds || 0;
+      const pct =
+        durationSecs > 0
+          ? Math.min(99, Math.max(4, Math.round((entry.progressSeconds / durationSecs) * 100)))
+          : entry.progressPercent || 15;
+      pMap[vid.id] = {
+        progressPercent: pct,
+        progressLabel: `Resume at ${formatTimeMMSS(entry.progressSeconds)}`,
       };
-    });
+    }
 
-  const dbMovies = videos.filter(isVideoMovie);
-  const standaloneSeriesVideos = videos.filter((v) => isVideoSeries(v) && !v.seriesId);
-  const dbTrailers = videos.filter(isVideoTrailer);
+    return { continueWatchingVideos: resolved, progressMap: pMap };
+  }, [continueWatching, visibleVideos]);
 
-  const uploadedTrailerClips: ClipItem[] = dbTrailers.map((v) => ({
-    id: `db-trailer-${v.id}`,
-    title: v.title,
-    duration: v.durationLabel || 'Trailer',
-    thumbnailUrl:
-      v.thumbnailUrl ||
-      'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=800&q=80',
-    videoId: v.id,
-  }));
+  const filterByCategory = (cat: Category, pool: Video[]) =>
+    pool.filter(
+      (v) =>
+        v.categoryId === cat.id ||
+        v.tags?.some(
+          (t) =>
+            t.toLowerCase() === cat.name.toLowerCase() || t.toLowerCase() === cat.slug.toLowerCase()
+        )
+    );
 
-  const combinedMovies = [...dbMovies, ...curatedMovies];
-  const combinedTvShows = [...seriesCards, ...standaloneSeriesVideos, ...curatedTvShows];
-
-  // Prioritize admin-pinned "Featured" items in Hero Billboard Banners
-  const sortFeaturedFirst = (items: Video[]) => [
-    ...items.filter((i) => i.isFeatured),
-    ...items.filter((i) => !i.isFeatured),
-  ];
-
-  const heroMovies = sortFeaturedFirst(combinedMovies).slice(0, 5);
-  const heroTv = sortFeaturedFirst(combinedTvShows).slice(0, 5);
-  const realHomeItems = sortFeaturedFirst([...dbMovies, ...seriesCards, ...standaloneSeriesVideos, ...dbTrailers]);
-  const heroGeneral = (realHomeItems.length > 0 ? realHomeItems : combinedMovies).slice(0, 5);
+  const renderSectionEmptyState = (
+    icon: React.ReactNode,
+    heading: string,
+    body: string,
+    showHomeAction = true
+  ) => (
+    <div className="px-6 sm:px-10 py-10">
+      <div className="rounded-3xl p-12 text-center bg-[#170515]/80 border border-purple-500/20 max-w-2xl mx-auto space-y-4 shadow-xl">
+        <div className="w-14 h-14 rounded-2xl bg-[#8B3DFF]/15 border border-purple-400/30 flex items-center justify-center mx-auto text-purple-300">
+          {icon}
+        </div>
+        <h3 className="text-xl font-display font-bold text-white">{heading}</h3>
+        <p className="text-xs sm:text-sm text-rose-100/65 max-w-md mx-auto leading-relaxed">
+          {body}
+        </p>
+        {showHomeAction && (
+          <Link
+            to="/?filter=home"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white font-bold text-xs shadow-lg hover:scale-105 transition"
+          >
+            Back to Home <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        )}
+      </div>
+    </div>
+  );
 
   // -------------------------------------------------------------
-  // VIEW: CATEGORIES (Real Category-Wise Display)
+  // VIEW: CATEGORIES (Real Categories)
   // -------------------------------------------------------------
   if (activeTab === 'categories') {
+    const categoryPool = [...visibleVideos, ...seriesCards];
     return (
       <div className="space-y-8 pb-24 overflow-x-hidden pt-8">
-        {/* Categories Header Banner */}
         <div className="px-6 sm:px-12 pt-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-purple-900/20 pb-6">
             <div>
               <div className="flex items-center gap-2 text-purple-400 font-extrabold text-xs uppercase tracking-widest mb-1.5">
-                <LayoutGrid className="w-4 h-4 text-rose-400" /> Real Category Wise Showcase
+                <LayoutGrid className="w-4 h-4 text-rose-400" /> Explore Genres
               </div>
               <h1 className="text-3xl sm:text-5xl font-display font-black text-white tracking-tight">
                 Categories & Genres
               </h1>
               <p className="text-sm text-rose-200/60 mt-1 max-w-xl">
-                Browse our real catalog organized directly by categories configured in your system database.
+                Browse movies, series, and specials curated by genre on Velorix.
               </p>
             </div>
 
-            {/* Quick Summary Pill */}
             <div className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#180820] border border-purple-500/20 text-xs font-semibold text-rose-200 w-fit shadow-md shadow-purple-950/40">
               <Layers className="w-4 h-4 text-rose-400" />
-              <span>{categories.length} Categories Registered</span>
+              <span>{categories.length} Categories Available</span>
             </div>
           </div>
         </div>
 
-        {/* Category Pills Navigation */}
+        {/* Category Pills */}
         <div className="px-6 sm:px-12 flex items-center gap-2.5 overflow-x-auto pb-2 scrollbar-none">
           <button
             onClick={() => setSelectedCategoryId('all')}
             className={`px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 ${
               selectedCategoryId === 'all'
-                ? 'bg-gradient-to-r from-purple-700 via-fuchsia-700 to-rose-800 text-white shadow-lg shadow-purple-950/70 border border-purple-400/40 scale-105'
+                ? 'bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white shadow-lg border border-purple-400/40 scale-105'
                 : 'bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30'
             }`}
           >
             All Categories ({categories.length})
           </button>
           {categories.map((cat) => {
-            const categoryCatalog = [...videos, ...seriesCards];
-            const count = categoryCatalog.filter(
-              (v) =>
-                v.categoryId === cat.id ||
-                v.tags?.some((t) => t.toLowerCase() === cat.name.toLowerCase() || t.toLowerCase() === cat.slug.toLowerCase())
-            ).length;
-
+            const count = filterByCategory(cat, categoryPool).length;
             return (
               <button
                 key={cat.id}
                 onClick={() => setSelectedCategoryId(cat.id)}
                 className={`px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 flex items-center gap-1.5 ${
                   selectedCategoryId === cat.id
-                    ? 'bg-gradient-to-r from-purple-700 via-fuchsia-700 to-rose-800 text-white shadow-lg shadow-purple-950/70 border border-purple-400/40 scale-105'
+                    ? 'bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white shadow-lg border border-purple-400/40 scale-105'
                     : 'bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30'
                 }`}
               >
                 <span>{cat.name}</span>
-                {count > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-black/40 text-[10px] font-bold text-rose-300">
-                    {count}
-                  </span>
-                )}
+                <span className="px-2 py-0.5 rounded-full bg-black/40 text-[10px] font-bold text-rose-300">
+                  {count}
+                </span>
               </button>
             );
           })}
         </div>
 
-        {/* Real Category-Wise Video Rows */}
-        <div className="space-y-8">
-          {categories
-            .filter((cat) => selectedCategoryId === 'all' || cat.id === selectedCategoryId)
-            .map((cat) => {
-              // Real DB videos & series belonging to this category
-              const realCategoryVideos = [...videos, ...seriesCards].filter(
-                (v) =>
-                  v.categoryId === cat.id ||
-                  v.tags?.some(
-                    (t) =>
-                      t.toLowerCase() === cat.name.toLowerCase() ||
-                      t.toLowerCase() === cat.slug.toLowerCase()
-                  )
-              );
+        {categories.length === 0 ? (
+          renderSectionEmptyState(
+            <LayoutGrid className="w-7 h-7" />,
+            'No Categories Available Yet',
+            'Genres and curated collections will appear here as new releases arrive.'
+          )
+        ) : (
+          <div className="space-y-8">
+            {categories
+              .filter((cat) => selectedCategoryId === 'all' || cat.id === selectedCategoryId)
+              .map((cat) => {
+                const catVideos = filterByCategory(cat, categoryPool);
+                if (catVideos.length === 0 && selectedCategoryId === 'all') {
+                  return null;
+                }
+                return (
+                  <div key={cat.id} className="border-b border-purple-900/20 pb-6">
+                    {catVideos.length > 0 ? (
+                      <HotstarRow
+                        title={cat.name}
+                        subtitle={
+                          cat.description ||
+                          `${catVideos.length} stream${catVideos.length === 1 ? '' : 's'} in ${cat.name}`
+                        }
+                        videos={catVideos}
+                        badge={cat.name.toUpperCase()}
+                        reactionSummaries={reactionSummaries}
+                      />
+                    ) : (
+                      <div className="px-6 sm:px-12 py-6">
+                        <h3 className="text-lg font-display font-bold text-white">{cat.name}</h3>
+                        <p className="text-xs text-rose-200/60 mt-1">
+                          No titles are available in {cat.name} right now.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
-              // Fallback matching to keep rows rich if 0 uploads in this specific category yet
-              const catKeywords = cat.name.toLowerCase().split(/[\s&]+/);
-              const fallbackMatches = combinedMovies.filter((m) =>
-                m.tags?.some((t) => catKeywords.some((k) => t.toLowerCase().includes(k)))
-              );
-
-              const displayVideos =
-                realCategoryVideos.length > 0
-                  ? realCategoryVideos
-                  : fallbackMatches.length > 0
-                  ? fallbackMatches
-                  : combinedMovies.slice(0, 4);
-
-              return (
-                <div key={cat.id} className="border-b border-purple-900/20 pb-6">
-                  <HotstarRow
-                    title={cat.name}
-                    subtitle={
-                      cat.description ||
-                      (realCategoryVideos.length > 0
-                        ? `${realCategoryVideos.length} uploaded stream${realCategoryVideos.length > 1 ? 's' : ''} in this database category`
-                        : `Browse premier titles in ${cat.name}`)
-                    }
-                    videos={displayVideos}
-                    badge={cat.name.toUpperCase()}
-                  />
-                </div>
-              );
-            })}
-
-          {/* Uncategorized or Extra Videos row if applicable */}
-          {videos.some((v) => !v.categoryId) && selectedCategoryId === 'all' && (
-            <div className="border-b border-purple-900/20 pb-6">
+            {visibleVideos.some((v) => !v.categoryId) && selectedCategoryId === 'all' && (
               <HotstarRow
-                title="General & Uploaded Catalog"
-                subtitle="All titles currently indexed in your streaming cluster"
-                videos={videos}
+                title="Uncategorized Uploads"
+                subtitle="Catalog items without an assigned category"
+                videos={visibleVideos.filter((v) => !v.categoryId)}
                 badge="CATALOG"
+                reactionSummaries={reactionSummaries}
               />
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
 
   // -------------------------------------------------------------
-  // VIEW: MOVIES (Only Feature Films)
+  // VIEW: MOVIES (100% Real Movie Uploads)
   // -------------------------------------------------------------
   if (activeTab === 'movies') {
     return (
       <div className="space-y-8 pb-20 overflow-x-hidden">
-        {/* Movies Hero Billboard */}
-        {heroMovies.length > 0 && <HotstarHeroBanner featuredVideos={heroMovies} />}
+        {heroMovies.length > 0 && (
+          <HotstarHeroBanner featuredVideos={heroMovies} reactionSummaries={reactionSummaries} />
+        )}
 
-        {/* Movies Section Badge */}
-        <div className="px-6 sm:px-10 flex items-center justify-between">
+        <div className="px-6 sm:px-10 pt-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Film className="w-5 h-5 text-purple-400" />
-            <h2 className="text-xl font-display font-extrabold text-white">Feature Movies & Blockbusters</h2>
+            <h2 className="text-xl font-display font-extrabold text-white">Movies</h2>
           </div>
           <span className="text-xs text-rose-200/60 font-semibold">
-            {combinedMovies.length} Feature Films Available
+            {dbMovies.length} Movie{dbMovies.length === 1 ? '' : 's'} Available
           </span>
         </div>
 
-        {/* Top 10 Movies in India Today (Big Numbers 1-10) */}
-        <HotstarTop10Row
-          title="Top 10 Movies in India Today"
-          videos={combinedMovies}
-        />
+        {dbMovies.length === 0 && !loading ? (
+          renderSectionEmptyState(
+            <Film className="w-7 h-7" />,
+            'No Movies Available Yet',
+            'Check back soon — new feature films are added to the Velorix catalog regularly.'
+          )
+        ) : (
+          <>
+            <HotstarTop10Row
+              title="Top 10 Movies on Velorix"
+              videos={top10Movies}
+              reactionSummaries={reactionSummaries}
+            />
 
-        {/* Uploaded Movies Catalog from Database */}
-        {dbMovies.length > 0 && (
-          <HotstarRow
-            title="Uploaded Movies Catalog"
-            subtitle="Feature films processed through the Velorix HLS pipeline"
-            videos={dbMovies}
-            badge="MOVIE"
-          />
+            <HotstarRow
+              title="All Feature Films"
+              subtitle="Newest releases transcoded for adaptive HLS playback"
+              videos={dbMovies}
+              badge="MOVIE"
+              reactionSummaries={reactionSummaries}
+            />
+
+            {categories.map((cat) => {
+              const catMovies = filterByCategory(cat, dbMovies);
+              if (catMovies.length === 0) return null;
+              return (
+                <HotstarRow
+                  key={cat.id}
+                  title={`${cat.name} Movies`}
+                  videos={catMovies}
+                  badge={cat.name.toUpperCase()}
+                  reactionSummaries={reactionSummaries}
+                />
+              );
+            })}
+          </>
         )}
-
-        {/* Action & Thriller Blockbusters */}
-        <HotstarRow
-          title="Action, Thrillers & Adrenaline"
-          subtitle="Explosive missions, masterclass stunts, and high-stakes survival"
-          videos={combinedMovies.filter(m => m.tags?.some(t => ['action', 'thriller', 'blockbuster'].includes(t.toLowerCase())))}
-          badge="BLOCKBUSTER"
-        />
-
-        {/* Critically Acclaimed & Cult Cinema */}
-        <HotstarRow
-          title="Critically Acclaimed & Cinema Masterpieces"
-          subtitle="Award-winning writing, timeless storylines, and unforgettable journeys"
-          videos={combinedMovies.filter(m => m.tags?.some(t => ['drama', 'classic', 'sci-fi'].includes(t.toLowerCase())))}
-          badge="MUST WATCH"
-        />
-
-        {/* Trailer Clips for Movies */}
-        <HotstarClipsRow
-          title="Official Movie Trailers & Behind The Scenes"
-          clips={blockbusterTrailers}
-        />
       </div>
     );
   }
 
   // -------------------------------------------------------------
-  // VIEW: TV & WEB SERIES (All Web Series & Shows)
+  // VIEW: TV & WEB SERIES (100% Real Series & Episodes)
   // -------------------------------------------------------------
   if (activeTab === 'tv') {
     return (
       <div className="space-y-8 pb-20 overflow-x-hidden">
-        {/* TV Billboard Banner Featuring "Student of the Year: After Dark" */}
-        {heroTv.length > 0 && <HotstarHeroBanner featuredVideos={heroTv} />}
+        {heroTv.length > 0 && (
+          <HotstarHeroBanner featuredVideos={heroTv} reactionSummaries={reactionSummaries} />
+        )}
 
-        {/* TV Section Badge */}
-        <div className="px-6 sm:px-10 flex items-center justify-between">
+        <div className="px-6 sm:px-10 pt-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Tv className="w-5 h-5 text-rose-400" />
-            <h2 className="text-xl font-display font-extrabold text-white">Web Series & Television Shows</h2>
+            <h2 className="text-xl font-display font-extrabold text-white">
+              Web Series & Television Shows
+            </h2>
           </div>
           <span className="text-xs text-rose-200/60 font-semibold">
-            {combinedTvShows.length} Series & Seasons Available
+            {allSeriesItems.length} Series Available
           </span>
         </div>
 
-        {/* Top 10 TV Shows & Series (Big Stylized Numbers 1-10 - Matching Image 4) */}
-        <HotstarTop10Row
-          title="Top 10 in India Today - Hindi Series"
-          videos={combinedTvShows}
-        />
+        {allSeriesItems.length === 0 && !loading ? (
+          renderSectionEmptyState(
+            <Tv className="w-7 h-7" />,
+            'No Web Series Available Yet',
+            'New binge-worthy originals and multi-season shows are coming soon to Velorix.'
+          )
+        ) : (
+          <>
+            <HotstarTop10Row
+              title="Top 10 Web Series on Velorix"
+              videos={top10Series}
+              reactionSummaries={reactionSummaries}
+            />
 
-        {/* Uploaded Web Series & Episodes from Database */}
-        {(seriesCards.length > 0 || standaloneSeriesVideos.length > 0) && (
-          <HotstarRow
-            title="Uploaded Web Series & TV Shows"
-            subtitle="Multi-season originals & episodes managed in Velorix Studio"
-            videos={[...seriesCards, ...standaloneSeriesVideos]}
-            badge="SERIES"
-          />
+            <HotstarRow
+              title="All Web Series & Shows"
+              subtitle="Multi-season originals & episodic releases"
+              videos={allSeriesItems}
+              badge="SERIES"
+              reactionSummaries={reactionSummaries}
+            />
+
+            {categories.map((cat) => {
+              const catSeries = filterByCategory(cat, allSeriesItems);
+              if (catSeries.length === 0) return null;
+              return (
+                <HotstarRow
+                  key={cat.id}
+                  title={`${cat.name} Series`}
+                  videos={catSeries}
+                  badge={cat.name.toUpperCase()}
+                  reactionSummaries={reactionSummaries}
+                />
+              );
+            })}
+          </>
         )}
-
-        {/* Hotstar Specials & Premium Web Series (Matching Image 1 & 2) */}
-        <HotstarRow
-          title="Velorix Originals & Exclusives"
-          subtitle="Original storytelling, star-studded casts, and binge-worthy arcs"
-          videos={combinedTvShows.filter(s => s.tags?.some(t => t.toLowerCase().includes('specials') || t.toLowerCase().includes('series')))}
-          badge="SPECIALS"
-        />
-
-        {/* Crime, Mystery & High-Voltage Drama */}
-        <HotstarRow
-          title="Crime, Mystery & Thriller Series"
-          subtitle="Unravel gripping mysteries, courtroom showdowns, and psychological traps"
-          videos={combinedTvShows.filter(s => s.tags?.some(t => ['crime', 'mystery', 'investigation', 'horror'].includes(t.toLowerCase())))}
-          badge="THRILLER"
-        />
-
-        {/* Free For You Series (Matching Image 2) */}
-        <HotstarRow
-          title="Free For You - Full Seasons"
-          subtitle="Stream high-definition episodes without extra subscription"
-          videos={combinedTvShows}
-          badge="FREE FOR YOU"
-        />
-
-        {/* Reality & Entertainment Shows */}
-        <HotstarRow
-          title="Reality TV & Entertainment"
-          subtitle="Unfiltered emotions, dynamic challenges, and daily drama"
-          videos={combinedTvShows.filter(s => s.tags?.some(t => ['reality', 'youth', 'comedy'].includes(t.toLowerCase())))}
-          badge="REALITY"
-        />
       </div>
     );
   }
 
   // -------------------------------------------------------------
-  // VIEW: TRAILERS (16:9 Landscape Trailer & Teaser Showcase)
+  // VIEW: TRAILERS (100% Real Trailer Uploads)
   // -------------------------------------------------------------
   if (activeTab === 'trailers') {
     return (
       <div className="space-y-8 pb-20 overflow-x-hidden pt-6">
-        {/* Trailers Billboard Header */}
         <div className="px-6 sm:px-12 pt-4">
           <div className="relative rounded-3xl overflow-hidden bg-gradient-to-r from-[#14061a] via-[#1c0824] to-[#280a32] border border-purple-500/25 p-8 sm:p-12 shadow-2xl shadow-purple-950/80">
             <div className="relative z-10 max-w-2xl space-y-4">
@@ -682,63 +551,34 @@ export const HomePage: React.FC = () => {
                 <Clapperboard className="w-3.5 h-3.5 text-purple-300" /> Official Trailers & First Looks
               </div>
               <h1 className="text-3xl sm:text-5xl font-display font-black text-white leading-tight">
-                Cinematic Trailers & Exclusive Clips
+                Cinematic Trailers & Previews
               </h1>
               <p className="text-sm sm:text-base text-rose-100/70 leading-relaxed">
-                Watch official theatrical trailers, 4K teasers, behind-the-scenes masterclasses, and sneak peeks of upcoming blockbusters.
+                Watch official theatrical trailers, teasers, and sneak peeks of releases on Velorix.
               </p>
             </div>
             <div className="absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-l from-rose-700/15 via-purple-700/10 to-transparent pointer-events-none" />
           </div>
         </div>
 
-        {/* Real Uploaded Trailers & Clips Row */}
-        {uploadedTrailerClips.length > 0 && (
-          <HotstarClipsRow
-            title="Uploaded Official Trailers & Previews"
-            clips={uploadedTrailerClips}
-          />
+        {trailerClips.length === 0 && !loading ? (
+          renderSectionEmptyState(
+            <Clapperboard className="w-7 h-7" />,
+            'No Trailers Available Yet',
+            'Official teasers and theatrical trailers for upcoming releases will appear here.'
+          )
+        ) : (
+          <>
+            <HotstarClipsRow title="Official Trailers & Clips" clips={trailerClips} />
+            <HotstarRow
+              title="All Uploaded Previews"
+              videos={dbTrailers}
+              landscape={true}
+              badge="TRAILER"
+              reactionSummaries={reactionSummaries}
+            />
+          </>
         )}
-
-        {/* Row 1: The World of Ramayana (Matching User's Uploaded Screenshot 4) */}
-        <HotstarClipsRow
-          title="The World of Ramayana: Official Trailers & Cast Exclusives"
-          clips={ramayanaTrailers}
-        />
-
-        {/* Row 2: Upcoming Blockbusters & Teasers */}
-        <HotstarClipsRow
-          title="Upcoming Blockbusters: Official Teasers & Sneak Peeks"
-          clips={blockbusterTrailers}
-        />
-
-        {/* Row 3: Making Of & Masterclass Featurettes */}
-        <HotstarClipsRow
-          title="Behind The Scenes, Sound Design & VFX Masterclass"
-          clips={[
-            {
-              id: 'bts-1',
-              title: 'Visual Effects Breakdown: Crafting Digital Worlds & Monsters',
-              duration: '8m 30s',
-              thumbnailUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=800&q=80',
-              videoId: videos[0]?.id || 'mov-avengers-encore',
-            },
-            {
-              id: 'bts-2',
-              title: 'Stunts & Wirework: How Action Directors Build 200 MPH Sequences',
-              duration: '11m 45s',
-              thumbnailUrl: 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=800&q=80',
-              videoId: videos[0]?.id || 'mov-extraction-2',
-            },
-            {
-              id: 'bts-3',
-              title: 'Director & Cast Roundtable: The Journey of Bringing Comic Icons to Life',
-              duration: '14m 20s',
-              thumbnailUrl: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=800&q=80',
-              videoId: videos[0]?.id || 'mov-mugen-train',
-            },
-          ]}
-        />
       </div>
     );
   }
@@ -767,7 +607,9 @@ export const HomePage: React.FC = () => {
 
             <div className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#180820] border border-purple-500/20 text-xs font-semibold text-rose-200 w-fit shadow-md shadow-purple-950/40">
               <Bookmark className="w-4 h-4 text-rose-400" />
-              <span>{watchlistItems.length} Saved Title{watchlistItems.length === 1 ? '' : 's'}</span>
+              <span>
+                {watchlistItems.length} Saved Title{watchlistItems.length === 1 ? '' : 's'}
+              </span>
             </div>
           </div>
         </div>
@@ -784,11 +626,12 @@ export const HomePage: React.FC = () => {
               </div>
               <h3 className="text-xl font-bold font-display text-white">Your Watchlist is Empty</h3>
               <p className="text-xs sm:text-sm text-rose-200/60 max-w-md mx-auto leading-relaxed">
-                Tap the <strong className="text-purple-300">+</strong> button on any movie, series card, or watch page to save titles here for later.
+                Tap the <strong className="text-purple-300">+</strong> button on any movie, series card,
+                or watch page to save titles here for later.
               </p>
               <Link
                 to="/?filter=home"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-purple-700 via-fuchsia-700 to-rose-700 text-white font-bold text-xs shadow-lg shadow-purple-950/70 hover:scale-105 transition"
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white font-bold text-xs shadow-lg hover:scale-105 transition"
               >
                 Explore Catalog <ArrowRight className="w-4 h-4" />
               </Link>
@@ -797,21 +640,23 @@ export const HomePage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
               {watchlistItems.map((item) => {
                 const thumb =
-                  item.thumbnailUrl ||
-                  'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=800&q=80';
+                  item.backdropUrl || item.thumbnailUrl || '/velorix-backdrop-fallback.svg';
                 return (
                   <div
                     key={item.id}
                     className="group rounded-2xl overflow-hidden bg-[#140719] border border-purple-900/25 hover:border-purple-400/50 shadow-lg hover:shadow-2xl hover:shadow-purple-950/70 transition-all duration-300 flex flex-col"
                   >
-                    <Link to={`/watch/${item.id}`} className="relative aspect-video bg-[#0b040e] overflow-hidden block">
+                    <Link
+                      to={`/watch/${item.id}`}
+                      className="relative aspect-video bg-[#10030b] overflow-hidden block"
+                    >
                       <img
                         src={thumb}
                         alt={item.title}
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-[#140719] via-black/20 to-transparent" />
-                      <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-700 to-rose-700 text-white text-xs font-extrabold shadow-lg opacity-90 group-hover:opacity-100">
+                      <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white text-xs font-extrabold shadow-lg opacity-90 group-hover:opacity-100">
                         <Play className="w-3.5 h-3.5 fill-current" /> Watch Now
                       </div>
                     </Link>
@@ -830,7 +675,9 @@ export const HomePage: React.FC = () => {
 
                       <div className="flex items-center justify-between pt-2 border-t border-purple-900/20">
                         <span className="text-[11px] font-semibold text-purple-300/80 truncate max-w-[160px]">
-                          {item.tags && item.tags.length > 0 ? item.tags.slice(0, 2).join(' • ') : 'Saved Title'}
+                          {item.tags && item.tags.length > 0
+                            ? item.tags.slice(0, 2).join(' • ')
+                            : 'Saved Title'}
                         </span>
 
                         <button
@@ -853,130 +700,172 @@ export const HomePage: React.FC = () => {
   }
 
   // -------------------------------------------------------------
-  // VIEW: HOME (Default Full Streaming Portal)
+  // VIEW: HOME (100% Real Catalog + Personalization)
   // -------------------------------------------------------------
   return (
     <div className="space-y-8 pb-20 overflow-x-hidden">
-      {/* 1. Hotstar Full-Bleed Hero Billboard Banner */}
-      {heroGeneral.length > 0 && <HotstarHeroBanner featuredVideos={heroGeneral} />}
+      {heroGeneral.length > 0 && (
+        <HotstarHeroBanner featuredVideos={heroGeneral} reactionSummaries={reactionSummaries} />
+      )}
 
-      {/* 2. Interactive Category Filter Bar */}
-      <div className="px-6 sm:px-10 flex items-center gap-2.5 overflow-x-auto pb-2 scrollbar-none">
-        <Link
-          to="/?filter=home"
-          className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-gradient-to-r from-purple-700 via-fuchsia-700 to-rose-800 text-white shadow-lg shadow-purple-950/70 border border-purple-400/40 scale-105"
-        >
-          All Streams
-        </Link>
-        <Link
-          to="/?filter=movies"
-          className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
-        >
-          Movies
-        </Link>
-        <Link
-          to="/?filter=tv"
-          className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
-        >
-          TV Shows & Series
-        </Link>
-        <Link
-          to="/?filter=trailers"
-          className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
-        >
-          Trailers
-        </Link>
-        <Link
-          to="/?filter=categories"
-          className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
-        >
-          Categories
-        </Link>
-        <Link
-          to="/?filter=watchlist"
-          className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30 flex items-center gap-1.5"
-        >
-          <Bookmark className="w-3.5 h-3.5 text-rose-400" />
-          <span>My Watchlist</span>
-          {watchlistItems.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-purple-700/70 text-[10px] text-white">
-              {watchlistItems.length}
-            </span>
-          )}
-        </Link>
+      {/* Quick Filter Navigation Bar */}
+      <div className="px-6 sm:px-10 pt-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 overflow-x-auto pb-2 scrollbar-none">
+          <Link
+            to="/?filter=home"
+            className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white shadow-lg border border-purple-400/40 scale-105"
+          >
+            All Streams
+          </Link>
+          <Link
+            to="/?filter=movies"
+            className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
+          >
+            Movies
+          </Link>
+          <Link
+            to="/?filter=tv"
+            className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
+          >
+            TV Shows & Series
+          </Link>
+          <Link
+            to="/?filter=trailers"
+            className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
+          >
+            Trailers
+          </Link>
+          <Link
+            to="/?filter=categories"
+            className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30"
+          >
+            Categories
+          </Link>
+          <Link
+            to="/?filter=watchlist"
+            className="px-5 py-2.5 rounded-full text-xs font-bold tracking-wide uppercase transition-all duration-200 shrink-0 bg-[#180820] text-rose-200/70 hover:text-white hover:bg-purple-950/40 border border-purple-900/30 flex items-center gap-1.5"
+          >
+            <Bookmark className="w-3.5 h-3.5 text-rose-400" />
+            <span>My Watchlist</span>
+            {watchlistItems.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-purple-700/70 text-[10px] text-white">
+                {watchlistItems.length}
+              </span>
+            )}
+          </Link>
+        </div>
+
+        {isKidsProfile && (
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-[11px] font-bold text-emerald-300">
+            <ShieldCheck className="w-3.5 h-3.5" /> Kids Safe Mode Active (Up to U/A 13+)
+          </div>
+        )}
       </div>
 
-      {/* My Watchlist Row on Home (when user has saved titles) */}
-      {watchlistItems.length > 0 && (
-        <HotstarRow
-          title="My Watchlist"
-          subtitle="Saved movies and series ready to watch anytime"
-          videos={watchlistItems}
-          badge="WATCHLIST"
-        />
+      {visibleVideos.length === 0 && seriesCards.length === 0 && !loading ? (
+        renderSectionEmptyState(
+          <Film className="w-7 h-7" />,
+          isKidsProfile ? 'No Kid-Friendly Titles Available Yet' : 'Catalog Coming Soon',
+          isKidsProfile
+            ? 'Titles rated U, U/A 7+, or U/A 13+ will appear here when added.'
+            : 'New movies, web series, and trailers will appear here shortly.',
+          false
+        )
+      ) : (
+        <>
+          {/* Continue Watching Row (Real Redis + MySQL Resume Progress) */}
+          {continueWatchingVideos.length > 0 && (
+            <HotstarRow
+              title="Continue Watching"
+              subtitle="Pick up right where you left off"
+              videos={continueWatchingVideos}
+              landscape={true}
+              progressMap={progressMap}
+              reactionSummaries={reactionSummaries}
+            />
+          )}
+
+          {/* My Watchlist Row */}
+          {watchlistItems.length > 0 && (
+            <HotstarRow
+              title="My Watchlist"
+              subtitle="Saved titles synced to your profile"
+              videos={watchlistItems}
+              badge="WATCHLIST"
+              reactionSummaries={reactionSummaries}
+            />
+          )}
+
+          {/* Top 10 Ranked Dynamically by Views */}
+          {top10Home.length > 0 && (
+            <HotstarTop10Row
+              title="Top 10 on Velorix"
+              videos={top10Home}
+              reactionSummaries={reactionSummaries}
+            />
+          )}
+
+          {/* Editorial Merchandising Collections */}
+          {editorialCollections.map((col) => {
+            const visibleCollectionVideos = (col.videos || []).filter(isAllowedForProfile);
+            if (visibleCollectionVideos.length === 0) return null;
+            return (
+              <HotstarRow
+                key={col.id}
+                title={col.title}
+                subtitle={col.subtitle || undefined}
+                videos={visibleCollectionVideos}
+                landscape={col.layout === 'LANDSCAPE'}
+                badge={col.badge || undefined}
+                reactionSummaries={reactionSummaries}
+              />
+            );
+          })}
+
+          {/* Latest Releases Row */}
+          {allPlayableCatalog.length > 0 && (
+            <HotstarRow
+              title="New on Velorix"
+              subtitle="Latest high-definition adaptive HLS streams"
+              videos={allPlayableCatalog}
+              badge="NEW"
+              reactionSummaries={reactionSummaries}
+            />
+          )}
+
+          {/* Uploaded Web Series Row */}
+          {allSeriesItems.length > 0 && (
+            <HotstarRow
+              title="Popular Web Series & Shows"
+              subtitle="Multi-season originals & episodic releases"
+              videos={allSeriesItems}
+              badge="SERIES"
+              reactionSummaries={reactionSummaries}
+            />
+          )}
+
+          {/* Uploaded Trailers Row */}
+          {trailerClips.length > 0 && (
+            <HotstarClipsRow title="Official Trailers & Previews" clips={trailerClips} />
+          )}
+
+          {/* Dynamic Database Category Carousels */}
+          {categories.map((cat) => {
+            const catItems = filterByCategory(cat, allPlayableCatalog);
+            if (catItems.length === 0) return null;
+            return (
+              <HotstarRow
+                key={cat.id}
+                title={cat.name}
+                subtitle={cat.description || undefined}
+                videos={catItems}
+                badge={cat.name.toUpperCase()}
+                reactionSummaries={reactionSummaries}
+              />
+            );
+          })}
+        </>
       )}
-
-      {/* 3. Hotstar "Top 10 in India Today - Hindi" Row with Big Numbers */}
-      <HotstarTop10Row
-        title="Top 10 in India Today - Hindi"
-        videos={realHomeItems.length > 0 ? realHomeItems : combinedMovies}
-      />
-
-      {/* 4. "New on Velorix" Carousel */}
-      <HotstarRow
-        title="New on Velorix"
-        subtitle="Latest high-definition multi-bitrate HLS streams"
-        videos={realHomeItems.length > 0 ? realHomeItems : combinedMovies}
-        badge="NEW"
-      />
-
-      {/* Uploaded Web Series Row on Home (when created in Admin Studio) */}
-      {(seriesCards.length > 0 || standaloneSeriesVideos.length > 0) && (
-        <HotstarRow
-          title="Popular Web Series & Shows"
-          subtitle="Multi-season originals & episodes"
-          videos={[...seriesCards, ...standaloneSeriesVideos]}
-          badge="SERIES"
-        />
-      )}
-
-      {/* Uploaded Trailers Row on Home (when uploaded as Trailer) */}
-      {uploadedTrailerClips.length > 0 && (
-        <HotstarClipsRow
-          title="Latest Uploaded Trailers & Promos"
-          clips={uploadedTrailerClips}
-        />
-      )}
-
-      {/* 5. "Action Blockbusters & Adrenaline" Carousel */}
-      <HotstarRow
-        title="Action Blockbusters & Adrenaline"
-        subtitle="Non-stop thrills, high-stakes missions, and explosive stunts"
-        videos={combinedMovies.filter(v => v.tags?.some(t => t.toLowerCase().includes('action')))}
-        badge="ACTION"
-      />
-
-      {/* 6. "The World of Cinema & Extras" Trailers Row (16:9 Landscape) */}
-      <HotstarClipsRow
-        title="The World of Ramayana: Official Trailers & Exclusives"
-        clips={ramayanaTrailers}
-      />
-
-      {/* 7. "Free For You" Row (Matching Image 2) */}
-      <HotstarRow
-        title="Free For You"
-        subtitle="Popular blockbusters available for complimentary streaming"
-        videos={combinedMovies}
-        badge="FREE FOR YOU"
-      />
-
-      {/* 8. "Marvel / Superhero Universe" */}
-      <HotstarRow
-        title="Superhero Universe & Multiverse Sagas"
-        subtitle="Earth's mightiest heroes defending reality"
-        videos={combinedMovies.filter(v => v.tags?.some(t => t.toLowerCase().includes('marvel') || t.toLowerCase().includes('superhero')))}
-        badge="MARVEL"
-      />
     </div>
   );
 };

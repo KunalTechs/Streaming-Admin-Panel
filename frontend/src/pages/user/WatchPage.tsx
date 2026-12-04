@@ -17,7 +17,7 @@ import {
 import { HlsPlayer, AudioTrackItem, SubtitleTrackItem } from '../../components/player/HlsPlayer';
 import { videoService } from '../../services/video.service';
 import { engagementService } from '../../services/engagement.service';
-import { Video } from '../../types/video.types';
+import { KIDS_ALLOWED_RATINGS, Video } from '../../types/video.types';
 import { REACTION_OPTIONS, ReactionEmojiKey } from '../../types/engagement.types';
 import { HotstarRow } from '../../components/home/HotstarRow';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
@@ -68,8 +68,24 @@ export const WatchPage: React.FC = () => {
           setSelectedSeason(fetchedVideo.series.episodes[0].seasonNumber || 1);
         }
         setUpNextCountdown(null);
-        const otherVideos = (catalogRes.videos || []).filter((v) => v.id !== id);
-        setRelatedVideos(otherVideos);
+
+        const videoTags = new Set((fetchedVideo?.tags || []).map((t) => t.toLowerCase()));
+        const isKids = Boolean(activeProfile?.isKids);
+        const candidates = (catalogRes.videos || []).filter((v) => {
+          if (v.id === id) return false;
+          if (isKids && !KIDS_ALLOWED_RATINGS.has(v.maturityRating || 'U/A 13+')) return false;
+          return true;
+        });
+
+        // Prioritize same category or overlapping tags first
+        candidates.sort((a, b) => {
+          const aCat = fetchedVideo?.categoryId && a.categoryId === fetchedVideo.categoryId ? 10 : 0;
+          const bCat = fetchedVideo?.categoryId && b.categoryId === fetchedVideo.categoryId ? 10 : 0;
+          const aTagMatches = (a.tags || []).filter((t) => videoTags.has(t.toLowerCase())).length;
+          const bTagMatches = (b.tags || []).filter((t) => videoTags.has(t.toLowerCase())).length;
+          return bCat + bTagMatches - (aCat + aTagMatches);
+        });
+        setRelatedVideos(candidates);
 
         if (reactionsRes?.success) {
           setReactionCounts(reactionsRes.counts || {});
@@ -85,6 +101,34 @@ export const WatchPage: React.FC = () => {
 
     fetchVideoAndEngagement();
   }, [id, viewerProfileId]);
+
+  // Ordered Series Episodes & Next Episode calculation (computed safely before any early returns)
+  const seriesEpisodes = (video?.series?.episodes || []).slice().sort((a, b) => {
+    const sDiff = (a.seasonNumber || 1) - (b.seasonNumber || 1);
+    if (sDiff !== 0) return sDiff;
+    return (a.episodeNumber || 1) - (b.episodeNumber || 1);
+  });
+  const availableSeasons = Array.from(
+    new Set(seriesEpisodes.map((ep) => ep.seasonNumber || 1))
+  ).sort((a, b) => a - b);
+  const currentEpisodeIndex = video ? seriesEpisodes.findIndex((ep) => ep.id === video.id) : -1;
+  const nextEpisode =
+    currentEpisodeIndex >= 0 && currentEpisodeIndex + 1 < seriesEpisodes.length
+      ? seriesEpisodes[currentEpisodeIndex + 1]
+      : null;
+
+  useEffect(() => {
+    if (upNextCountdown === null || !nextEpisode) return;
+    if (upNextCountdown <= 0) {
+      setUpNextCountdown(null);
+      navigate(`/watch/${nextEpisode.id}`);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUpNextCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [upNextCountdown, nextEpisode, navigate]);
 
   const handleToggleReaction = async (emojiKey: ReactionEmojiKey) => {
     if (!video || reactionBusy) return;
@@ -153,38 +197,31 @@ export const WatchPage: React.FC = () => {
     );
   }
 
-  const releaseYear = new Date(video.createdAt || Date.now()).getFullYear();
+  const releaseYear = video.releaseYear || new Date(video.createdAt || Date.now()).getFullYear();
+  const maturityRating = video.maturityRating || 'U/A 13+';
+  const maxResolution =
+    video.maxResolution || (video.status === 'READY' ? 'HLS ABR' : video.status || 'Processing');
+  const formatRuntime = (secs?: number | null): string | null => {
+    if (!secs || secs <= 0) return video.durationLabel || null;
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m${s > 0 && m < 10 ? ` ${s}s` : ''}`;
+    return `${s}s`;
+  };
+  const runtimeText = formatRuntime(video.durationSeconds);
+
+  const positiveReactions = REACTION_OPTIONS.filter((o) => o.sentiment === 'positive').reduce(
+    (sum, o) => sum + (reactionCounts[o.key] || 0),
+    0
+  );
+  const matchPercent =
+    totalReactions > 0 ? Math.round((positiveReactions / totalReactions) * 100) : null;
+
   const inWatchlist = videoIds.includes(video.id);
   const isTogglingWatchlist = !!togglingIds[video.id];
   const activeReactionOption = REACTION_OPTIONS.find((opt) => opt.key === userReaction);
-
-  // Ordered Series Episodes & Next Episode calculation
-  const seriesEpisodes = (video.series?.episodes || []).slice().sort((a, b) => {
-    const sDiff = (a.seasonNumber || 1) - (b.seasonNumber || 1);
-    if (sDiff !== 0) return sDiff;
-    return (a.episodeNumber || 1) - (b.episodeNumber || 1);
-  });
-  const availableSeasons = Array.from(
-    new Set(seriesEpisodes.map((ep) => ep.seasonNumber || 1))
-  ).sort((a, b) => a - b);
-  const currentEpisodeIndex = seriesEpisodes.findIndex((ep) => ep.id === video.id);
-  const nextEpisode =
-    currentEpisodeIndex >= 0 && currentEpisodeIndex + 1 < seriesEpisodes.length
-      ? seriesEpisodes[currentEpisodeIndex + 1]
-      : null;
-
-  useEffect(() => {
-    if (upNextCountdown === null || !nextEpisode) return;
-    if (upNextCountdown <= 0) {
-      setUpNextCountdown(null);
-      navigate(`/watch/${nextEpisode.id}`);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setUpNextCountdown((prev) => (prev !== null ? prev - 1 : null));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [upNextCountdown, nextEpisode, navigate]);
 
   const playerCategoryLabel = video.series
     ? `${video.series.title} • S${video.seasonNumber || 1} E${video.episodeNumber || 1}`
@@ -233,12 +270,17 @@ export const WatchPage: React.FC = () => {
           <HlsPlayer
             src={video.hlsUrl || video.url}
             videoId={video.id}
+            userId={viewerProfileId}
             title={video.title}
             categoryName={playerCategoryLabel}
-            posterUrl={video.thumbnailUrl || undefined}
+            posterUrl={video.backdropUrl || video.thumbnailUrl || undefined}
+            isEncrypted={Boolean(video.isEncrypted)}
             onBack={() => navigate(-1)}
             onEnded={() => {
               if (nextEpisode) setUpNextCountdown(5);
+            }}
+            onViewRecorded={(newViews) => {
+              setVideo((prev) => (prev ? { ...prev, views: newViews } : prev));
             }}
             onAudioTracksLoaded={setAvailableAudioTracks}
             onSubtitleTracksLoaded={setAvailableSubtitleTracks}
@@ -348,7 +390,7 @@ export const WatchPage: React.FC = () => {
                 const thumb =
                   ep.thumbnailUrl ||
                   video.series?.thumbnailUrl ||
-                  'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=600&q=80';
+                  '/velorix-backdrop-fallback.svg';
                 return (
                   <Link
                     key={ep.id}
@@ -415,23 +457,33 @@ export const WatchPage: React.FC = () => {
         {/* Header Row: Title & Watchlist Toggle */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-purple-900/20 pb-6">
           <div className="space-y-2">
-            {/* Stream Pulse Badges */}
+            {/* Real Video Metadata Badges */}
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-emerald-400 font-extrabold text-xs tracking-wide">
-                98% Match
-              </span>
+              {matchPercent !== null ? (
+                <span className="text-emerald-400 font-extrabold text-xs tracking-wide">
+                  {matchPercent}% Match ({totalReactions})
+                </span>
+              ) : (
+                <span className="text-purple-300 font-extrabold text-xs tracking-wide">
+                  {typeof video.views === 'number' ? `${video.views} view${video.views === 1 ? '' : 's'}` : 'New Release'}
+                </span>
+              )}
               <span className="text-rose-200/40">•</span>
               <span className="text-xs font-semibold text-rose-200/80">{releaseYear}</span>
               <span className="text-rose-200/40">•</span>
               <span className="px-2 py-0.5 rounded border border-rose-500/30 bg-rose-950/30 text-[10px] text-rose-200 font-bold uppercase">
-                U/A 16+
+                {maturityRating}
               </span>
               <span className="text-rose-200/40">•</span>
               <span className="px-2 py-0.5 rounded border border-purple-400/30 bg-purple-950/30 text-[10px] text-purple-200 font-bold uppercase">
-                4K Ultra HD
+                {maxResolution}
               </span>
-              <span className="text-rose-200/40">•</span>
-              <span className="text-xs font-semibold text-purple-300">Velorix Audio</span>
+              {runtimeText && (
+                <>
+                  <span className="text-rose-200/40">•</span>
+                  <span className="text-xs font-semibold text-[#FDE7C8]">{runtimeText}</span>
+                </>
+              )}
             </div>
 
             <h1 className="text-2xl sm:text-4xl font-display font-black text-white tracking-tight leading-tight">
@@ -549,12 +601,11 @@ export const WatchPage: React.FC = () => {
             Storyline
           </h3>
           <p className="text-sm sm:text-base text-rose-100/80 leading-relaxed max-w-4xl">
-            {video.description ||
-              'Experience this pulse-pounding streaming release in ultra-crisp adaptive bitrate HLS with spatial audio on Velorix.'}
+            {video.description || 'No synopsis provided for this title.'}
           </p>
         </div>
 
-        {/* Cinema Metadata Specs Grid */}
+        {/* Real Technical Telemetry Specs Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 pt-4 border-t border-purple-900/20">
           <div className="space-y-1">
             <span className="text-[11px] font-bold text-rose-300/60 uppercase tracking-wider block">
@@ -563,7 +614,9 @@ export const WatchPage: React.FC = () => {
             <p className="text-xs font-semibold text-rose-100">
               {availableAudioTracks.length > 0
                 ? availableAudioTracks.map((track) => track.name).join(', ')
-                : 'Original Audio (AAC Stereo)'}
+                : Array.isArray(video.audioLanguages) && video.audioLanguages.length > 0
+                ? video.audioLanguages.join(', ')
+                : 'Default Audio'}
             </p>
           </div>
 
@@ -574,7 +627,9 @@ export const WatchPage: React.FC = () => {
             <p className="text-xs font-semibold text-rose-100">
               {availableSubtitleTracks.length > 0
                 ? availableSubtitleTracks.map((sub) => `${sub.name} [CC]`).join(', ')
-                : 'No Subtitles Available'}
+                : Array.isArray(video.subtitleLanguages) && video.subtitleLanguages.length > 0
+                ? video.subtitleLanguages.map((s) => `${s} [CC]`).join(', ')
+                : 'None'}
             </p>
           </div>
 
@@ -583,16 +638,20 @@ export const WatchPage: React.FC = () => {
               Playback Specs
             </span>
             <p className="text-xs font-semibold text-purple-300">
-              1080p FHD • 60 FPS • HLS ABR
+              {maxResolution}
+              {video.fps ? ` • ${video.fps} FPS` : ''}
+              {video.hlsUrl ? ' • HLS ABR' : ''}
             </p>
           </div>
 
           <div className="space-y-1">
             <span className="text-[11px] font-bold text-rose-300/60 uppercase tracking-wider block">
-              Security & DRM
+              Views & Delivery
             </span>
             <p className="text-xs font-semibold text-rose-300 flex items-center gap-1">
-              <Shield className="w-3.5 h-3.5 text-purple-400" /> AES-128 Tokenized
+              <Shield className="w-3.5 h-3.5 text-purple-400" />
+              {video.isEncrypted ? 'AES-128 Encrypted' : 'Adaptive HLS'}
+              {typeof video.views === 'number' ? ` • ${video.views} views` : ''}
             </p>
           </div>
         </div>

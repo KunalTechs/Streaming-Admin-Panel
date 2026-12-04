@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#170415"/>
+      <stop offset="50%" stop-color="#10030b"/>
+      <stop offset="100%" stop-color="#250618"/>
+    </linearGradient>
+    <radialGradient id="g1" cx="22%" cy="25%" r="55%">
+      <stop offset="0%" stop-color="#8B3DFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#8B3DFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="78%" cy="75%" r="55%">
+      <stop offset="0%" stop-color="#E11D48" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#E11D48" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  <rect width="1280" height="720" fill="url(#g1)"/>
+  <rect width="1280" height="720" fill="url(#g2)"/>
+  <circle cx="640" cy="360" r="96" stroke="#FDE7C8" stroke-opacity="0.16" stroke-width="2"/>
+  <polygon points="622,324 676,360 622,396" fill="#FDE7C8" fill-opacity="0.22"/>
+</svg>

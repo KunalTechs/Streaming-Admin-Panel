@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="400" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#190518"/>
+      <stop offset="55%" stop-color="#10030b"/>
+      <stop offset="100%" stop-color="#220616"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="25%" cy="20%" r="55%">
+      <stop offset="0%" stop-color="#8B3DFF" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#8B3DFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="80%" cy="85%" r="55%">
+      <stop offset="0%" stop-color="#E11D48" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#E11D48" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topFacet" x1="120" y1="220" x2="280" y2="275" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F3E8FF"/>
+      <stop offset="100%" stop-color="#B57BFF"/>
+    </linearGradient>
+    <linearGradient id="leftFacet" x1="120" y1="220" x2="200" y2="365" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B3DFF"/>
+      <stop offset="100%" stop-color="#3B1280"/>
+    </linearGradient>
+    <linearGradient id="rightFacet" x1="280" y1="220" x2="200" y2="365" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#4A0620"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="600" fill="url(#bg)"/>
+  <rect width="400" height="600" fill="url(#glow1)"/>
+  <rect width="400" height="600" fill="url(#glow2)"/>
+  <polygon points="122,226 278,226 200,274" fill="url(#topFacet)"/>
+  <polygon points="122,226 200,274 200,362" fill="url(#leftFacet)"/>
+  <polygon points="278,226 200,274 200,362" fill="url(#rightFacet)"/>
+  <polygon points="191,238 214,250 191,262" fill="#6B0F2E"/>
+  <rect x="148" y="392" width="104" height="3" rx="1.5" fill="#FDE7C8" fill-opacity="0.35"/>
+</svg>

@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Video } from '../../types/video.types';
+import { VideoReactionSummary } from '../../types/engagement.types';
 import { HotstarMovieCard } from './HotstarMovieCard';
 
 interface HotstarRowProps {
@@ -9,6 +10,8 @@ interface HotstarRowProps {
   landscape?: boolean;
   badge?: string;
   subtitle?: string;
+  reactionSummaries?: Record<string, VideoReactionSummary>;
+  progressMap?: Record<string, { progressPercent: number; progressLabel: string }>;
 }
 
 export const HotstarRow: React.FC<HotstarRowProps> = ({
@@ -17,6 +20,8 @@ export const HotstarRow: React.FC<HotstarRowProps> = ({
   landscape = false,
   badge,
   subtitle,
+  reactionSummaries,
+  progressMap,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -63,14 +68,20 @@ export const HotstarRow: React.FC<HotstarRowProps> = ({
           ref={scrollRef}
           className="flex items-stretch gap-4 sm:gap-5 overflow-x-auto px-6 sm:px-10 py-4 scrollbar-none scroll-smooth"
         >
-          {videos.map((video) => (
-            <HotstarMovieCard
-              key={video.id}
-              video={video}
-              landscape={landscape}
-              badge={badge}
-            />
-          ))}
+          {videos.map((video) => {
+            const prog = progressMap?.[video.id];
+            return (
+              <HotstarMovieCard
+                key={video.id}
+                video={video}
+                landscape={landscape}
+                badge={badge}
+                progressPercent={prog?.progressPercent}
+                progressLabel={prog?.progressLabel}
+                reactionSummary={reactionSummaries?.[video.id]}
+              />
+            );
+          })}
         </div>
 
         {/* Right Scroll Button */}

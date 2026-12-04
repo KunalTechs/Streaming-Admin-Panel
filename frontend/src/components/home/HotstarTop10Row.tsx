@@ -1,14 +1,20 @@
 import React, { useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Video } from '../../types/video.types';
+import { VideoReactionSummary } from '../../types/engagement.types';
 import { HotstarMovieCard } from './HotstarMovieCard';
 
 interface HotstarTop10RowProps {
   title: string;
   videos: Video[];
+  reactionSummaries?: Record<string, VideoReactionSummary>;
 }
 
-export const HotstarTop10Row: React.FC<HotstarTop10RowProps> = ({ title, videos }) => {
+export const HotstarTop10Row: React.FC<HotstarTop10RowProps> = ({
+  title,
+  videos,
+  reactionSummaries,
+}) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const scroll = (direction: 'left' | 'right') => {
@@ -73,7 +79,11 @@ export const HotstarTop10Row: React.FC<HotstarTop10RowProps> = ({ title, videos 
 
                 {/* Movie Card */}
                 <div className="relative z-20">
-                  <HotstarMovieCard video={video} badge="TOP 10" />
+                  <HotstarMovieCard
+                    video={video}
+                    badge="TOP 10"
+                    reactionSummary={reactionSummaries?.[video.id]}
+                  />
                 </div>
               </div>
             );

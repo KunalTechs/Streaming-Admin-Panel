@@ -5,11 +5,11 @@ import { userAuthService } from '../../services/userAuth.service';
 import { UserProfile } from '../../types/userAuth.types';
 
 const AVATAR_OPTIONS = [
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
-  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
+  '/avatars/avatar-1.svg',
+  '/avatars/avatar-2.svg',
+  '/avatars/avatar-3.svg',
+  '/avatars/avatar-4.svg',
+  '/avatars/avatar-5.svg',
 ];
 
 interface ProfileSelectorModalProps {
@@ -120,7 +120,7 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
 
                     <div className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-indigo-500/30 group-hover:border-indigo-400 mb-3 shadow-md">
                       <img
-                        src={prof.avatar || (prof as any).avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'}
+                        src={prof.avatar || (prof as any).avatarUrl || '/avatars/avatar-1.svg'}
                         alt={prof.name}
                         className="w-full h-full object-cover"
                       />

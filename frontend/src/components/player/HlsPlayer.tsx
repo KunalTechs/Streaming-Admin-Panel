@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { engagementService } from '../../services/engagement.service';
 import { sessionService } from '../../services/session.service';
+import { videoService } from '../../services/video.service';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
 
 export interface AudioTrackItem {
@@ -44,8 +45,10 @@ interface HlsPlayerProps {
   categoryName?: string;
   userId?: string;
   posterUrl?: string;
+  isEncrypted?: boolean;
   onBack?: () => void;
   onEnded?: () => void;
+  onViewRecorded?: (views: number) => void;
   onAudioTracksLoaded?: (tracks: AudioTrackItem[]) => void;
   onSubtitleTracksLoaded?: (tracks: SubtitleTrackItem[]) => void;
 }
@@ -54,11 +57,13 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   src,
   videoId,
   title = 'Now Streaming',
-  categoryName = 'Blockbuster Cinema',
-  userId = 'default_user_1',
+  categoryName = 'Streaming Now',
+  userId = 'guest',
   posterUrl,
+  isEncrypted = false,
   onBack,
   onEnded,
+  onViewRecorded,
   onAudioTracksLoaded,
   onSubtitleTracksLoaded,
 }) => {
@@ -127,6 +132,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
   const hlsRef = useRef<Hls | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const viewRecordedForIdRef = useRef<string | null>(null);
 
   const { activeProfile } = useUserAuthStore();
   const effectiveUserId = activeProfile?._id || userId;
@@ -408,7 +414,14 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     const engagementInterval = setInterval(() => {
       const video = videoRef.current;
       if (video && !video.paused && video.currentTime > 0) {
-        engagementService.trackProgress(effectiveUserId, videoId, Math.floor(video.currentTime)).catch(() => {});
+        engagementService
+          .trackProgress(
+            effectiveUserId,
+            videoId,
+            Math.floor(video.currentTime),
+            Math.floor(video.duration || 0)
+          )
+          .catch(() => {});
       }
     }, 4000);
 
@@ -827,7 +840,20 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         onDoubleClick={handleDoubleClick}
         onTimeUpdate={() => videoRef.current && setCurrentTime(videoRef.current.currentTime)}
         onLoadedMetadata={() => videoRef.current && setDuration(videoRef.current.duration)}
-        onPlay={() => setIsPlaying(true)}
+        onPlay={() => {
+          setIsPlaying(true);
+          if (viewRecordedForIdRef.current !== videoId) {
+            viewRecordedForIdRef.current = videoId;
+            videoService
+              .recordView(videoId)
+              .then((res) => {
+                if (res?.success && onViewRecorded) {
+                  onViewRecorded(res.views);
+                }
+              })
+              .catch(() => {});
+          }
+        }}
         onPause={() => setIsPlaying(false)}
         onEnded={() => {
           setIsPlaying(false);
@@ -983,7 +1009,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#180820]/90 backdrop-blur-md border border-purple-500/30 text-xs font-bold text-rose-200">
               <Shield className="w-3.5 h-3.5 text-purple-400" />
-              <span>AES-128 DRM</span>
+              <span>{isEncrypted ? 'AES-128 DRM' : 'HLS Adaptive'}</span>
             </div>
           </div>
         </div>

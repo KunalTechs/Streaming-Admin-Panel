@@ -87,7 +87,7 @@ export const SearchPage: React.FC = () => {
             type="text"
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value)}
-            placeholder="Movies, shows, actors, categories (e.g. Superhero, Extraction)..."
+            placeholder="Search uploaded movies, web series, trailers, or tags..."
             className="w-full h-14 pl-14 pr-12 rounded-2xl bg-[#140719] border border-purple-900/30 text-rose-100 placeholder-rose-200/40 text-base focus:border-purple-400 focus:bg-[#190822] focus:ring-4 focus:ring-rose-900/30 transition-all outline-none shadow-lg shadow-black/60"
             autoFocus
           />
@@ -144,7 +144,7 @@ export const SearchPage: React.FC = () => {
           <Film className="w-16 h-16 text-purple-900/60 mx-auto" />
           <h3 className="text-lg font-bold text-white">No videos found</h3>
           <p className="text-xs text-rose-200/60 max-w-sm mx-auto">
-            Try searching for another title, category like <strong className="text-purple-300">Superhero</strong>, or actor name.
+            Try searching for another title, tag, or genre from the catalog.
           </p>
         </div>
       ) : (
@@ -159,7 +159,7 @@ export const SearchPage: React.FC = () => {
                 <img
                   src={
                     item.thumbnailUrl ||
-                    'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=600&q=80'
+                    '/velorix-poster-fallback.svg'
                   }
                   alt={item.title}
                   className="w-full h-full object-cover"
