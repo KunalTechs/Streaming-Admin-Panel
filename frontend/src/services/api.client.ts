@@ -8,21 +8,20 @@ export const apiClient = axios.create({
   withCredentials: true,
 });
 
+const isAdminPortal = import.meta.env.MODE === 'admin';
+
 apiClient.interceptors.request.use((config) => {
   const correlationId = `client-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   config.headers['X-Correlation-ID'] = correlationId;
 
-  const adminToken = localStorage.getItem('token');
-  const userToken = localStorage.getItem('user_token');
-
-  if (config.url?.includes('/user-auth') || config.url?.includes('/sessions')) {
-    if (userToken) {
-      config.headers['Authorization'] = `Bearer ${userToken}`;
-    }
-  } else {
+  if (isAdminPortal) {
+    const adminToken = localStorage.getItem('token');
     if (adminToken) {
       config.headers['Authorization'] = `Bearer ${adminToken}`;
-    } else if (userToken) {
+    }
+  } else {
+    const userToken = localStorage.getItem('user_token');
+    if (userToken) {
       config.headers['Authorization'] = `Bearer ${userToken}`;
     }
   }
@@ -50,8 +49,9 @@ apiClient.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    // Check if error is 401 Unauthorized and not already retrying
+    // Check if error is 401 Unauthorized and not already retrying (consumer silent refresh only)
     if (
+      !isAdminPortal &&
       error.response?.status === 401 &&
       !originalRequest._retry &&
       !originalRequest.url?.includes('/user-auth/login') &&

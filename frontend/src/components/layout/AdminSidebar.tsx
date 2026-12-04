@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Video, FolderTree, Activity, LogOut, Users } from 'lucide-react';
+import { LayoutDashboard, Video, FolderTree, Activity, LogOut, Users, BarChart3, Sparkles } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { clsx } from 'clsx';
 import { VelorixLogo, VelorixWordmark } from '../common/VelorixLogo';
@@ -10,17 +10,19 @@ export const AdminSidebar: React.FC = () => {
   const navigate = useNavigate();
 
   const navItems = [
-    { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { to: '/admin/videos', label: 'Video Catalog', icon: Video },
-    { to: '/admin/categories', label: 'Categories', icon: FolderTree },
-    { to: '/admin/users', label: 'Admin Accounts', icon: Users },
-    { to: '/admin/health', label: 'System Health', icon: Activity },
+    { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { to: '/videos', label: 'Video & Series Catalog', icon: Video },
+    { to: '/merchandising', label: 'Merchandising & Hero', icon: Sparkles },
+    { to: '/engagement', label: 'Engagement & Live', icon: BarChart3 },
+    { to: '/categories', label: 'Categories', icon: FolderTree },
+    { to: '/users', label: 'Users & Audit Logs', icon: Users },
+    { to: '/health', label: 'Health, Search & Jobs', icon: Activity },
   ];
 
 
   const handleLogout = () => {
     logout();
-    navigate('/admin/login');
+    navigate('/login');
   };
 
   return (

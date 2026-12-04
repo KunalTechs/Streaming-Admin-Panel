@@ -127,7 +127,7 @@ export const Navbar: React.FC = () => {
                   className="flex items-center gap-2.5 p-1.5 pr-3 rounded-full glass-panel hover:bg-white/10 border border-white/10 transition duration-200"
                 >
                   <img
-                    src={activeProfile?.avatar || (activeProfile as any)?.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100'}
+                    src={activeProfile?.avatar || (activeProfile as any)?.avatarUrl || '/avatars/avatar-1.svg'}
                     alt={activeProfile?.name || 'User'}
                     className="w-8 h-8 rounded-full object-cover border border-indigo-400/50"
                   />

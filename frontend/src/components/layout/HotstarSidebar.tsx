@@ -8,8 +8,7 @@ import {
   Clapperboard, 
   LayoutGrid, 
   Bookmark,
-  User, 
-  ShieldAlert, 
+  User,
   LogOut
 } from 'lucide-react';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
@@ -106,7 +105,7 @@ export const HotstarSidebar: React.FC<HotstarSidebarProps> = () => {
           </nav>
         </div>
 
-        {/* Bottom Section: My Space / Account & Admin Switcher */}
+        {/* Bottom Section: My Space / Account */}
         <div className="space-y-2 border-t border-purple-900/20 pt-4">
           {/* User Account / My Space */}
           <button
@@ -133,18 +132,6 @@ export const HotstarSidebar: React.FC<HotstarSidebarProps> = () => {
               </div>
             </div>
           </button>
-
-          {/* Admin Studio Portal Quick Link */}
-          <Link
-            to="/admin/dashboard"
-            className="flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-rose-300/50 hover:text-purple-300 hover:bg-purple-950/40 transition duration-200 border border-transparent hover:border-purple-500/20"
-            title="Switch to Admin Studio"
-          >
-            <ShieldAlert className="w-5 h-5 shrink-0 text-purple-400" />
-            <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-300 whitespace-nowrap text-xs font-semibold">
-              Admin Studio
-            </span>
-          </Link>
         </div>
       </aside>
 
