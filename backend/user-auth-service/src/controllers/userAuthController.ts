@@ -327,3 +327,55 @@ export const deleteProfile = async (req: Request, res: Response): Promise<Respon
     return res.status(500).json({ message: "Failed to delete profile", error: error.message });
   }
 };
+
+export const getAdminConsumerOverview = async (req: Request, res: Response): Promise<Response | void> => {
+  const token = req.cookies?.jwt || req.cookies?.token || req.headers.authorization?.split(" ")[1];
+  if (!token) {
+    return res.status(401).json({ success: false, error: "Admin authorization token required" });
+  }
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as any;
+    if (!decoded || (decoded.role !== "admin" && decoded.role !== "superadmin")) {
+      return res.status(403).json({ success: false, error: "Admin or Superadmin role required" });
+    }
+  } catch {
+    return res.status(403).json({ success: false, error: "Invalid or expired admin token" });
+  }
+
+  try {
+    const [totalUsers, totalProfiles, kidsProfiles, activeDeviceTokens, recentUsersRaw] =
+      await Promise.all([
+        User.countDocuments(),
+        Profile.countDocuments(),
+        Profile.countDocuments({ isKids: true }),
+        UserRefreshToken.countDocuments({ expiresAt: { $gt: new Date() } }),
+        User.find().select("-password").sort({ createdAt: -1 }).limit(8).lean(),
+      ]);
+
+    const userIds = recentUsersRaw.map((u) => u._id);
+    const profileCounts = await Profile.aggregate([
+      { $match: { userId: { $in: userIds } } },
+      { $group: { _id: "$userId", count: { $sum: 1 } } },
+    ]);
+    const countMap = new Map(profileCounts.map((c) => [String(c._id), c.count]));
+
+    const recentUsers = recentUsersRaw.map((u) => ({
+      id: String(u._id),
+      email: u.email,
+      profileCount: countMap.get(String(u._id)) || 0,
+      createdAt: u.createdAt,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      totalUsers,
+      totalProfiles,
+      kidsProfiles,
+      activeDeviceTokens,
+      recentUsers,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error.message || "Failed to fetch consumer overview" });
+  }
+};

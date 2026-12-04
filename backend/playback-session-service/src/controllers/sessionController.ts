@@ -142,3 +142,86 @@ export const generateStreamToken = async (req: Request, res: Response): Promise<
     return res.status(500).json({ success: false, error: "Failed to generate stream token" });
   }
 };
+
+const verifyAdminRole = (req: Request, res: Response): boolean => {
+  const token = req.cookies?.jwt || req.cookies?.token || req.headers.authorization?.split(" ")[1];
+  if (!token) {
+    res.status(401).json({ success: false, error: "Admin authorization token required" });
+    return false;
+  }
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as any;
+    if (!decoded || (decoded.role !== "admin" && decoded.role !== "superadmin")) {
+      res.status(403).json({ success: false, error: "Admin or Superadmin role required" });
+      return false;
+    }
+    return true;
+  } catch {
+    res.status(403).json({ success: false, error: "Invalid or expired admin token" });
+    return false;
+  }
+};
+
+export const listActiveSessionsAdmin = async (req: Request, res: Response): Promise<Response | void> => {
+  if (!verifyAdminRole(req, res)) return;
+  try {
+    const keys = await redis.keys("active_screen:*:*");
+    const sessions: {
+      userId: string;
+      sessionId: string;
+      videoId: string;
+      lastHeartbeatAt: number;
+      ttlSeconds: number;
+    }[] = [];
+
+    for (const key of keys) {
+      const parts = key.split(":");
+      const userId = parts[1] || "unknown";
+      const sessionId = parts.slice(2).join(":");
+      const [rawVal, ttl] = await Promise.all([redis.get(key), redis.ttl(key)]);
+      let videoId = "unknown";
+      let lastHeartbeatAt = Date.now();
+      if (rawVal) {
+        try {
+          const parsed = JSON.parse(rawVal);
+          videoId = parsed.videoId || "unknown";
+          lastHeartbeatAt = Number(parsed.timestamp) || Date.now();
+        } catch {}
+      }
+      sessions.push({
+        userId,
+        sessionId,
+        videoId,
+        lastHeartbeatAt,
+        ttlSeconds: ttl > 0 ? ttl : 0,
+      });
+    }
+
+    sessions.sort((a, b) => b.lastHeartbeatAt - a.lastHeartbeatAt);
+
+    return res.status(200).json({
+      success: true,
+      totalActiveStreams: sessions.length,
+      maxConcurrentPerAccount: MAX_CONCURRENT_SCREENS,
+      sessions,
+    });
+  } catch (err: any) {
+    console.error("Admin List Active Sessions Error:", err);
+    return res.status(500).json({ success: false, error: "Failed to fetch active playback sessions" });
+  }
+};
+
+export const forceTerminateSessionAdmin = async (req: Request, res: Response): Promise<Response | void> => {
+  if (!verifyAdminRole(req, res)) return;
+  try {
+    const userId = Array.isArray(req.params.userId) ? req.params.userId[0] : req.params.userId;
+    const sessionId = Array.isArray(req.params.sessionId) ? req.params.sessionId[0] : req.params.sessionId;
+    if (!userId || !sessionId) {
+      return res.status(400).json({ success: false, error: "userId and sessionId are required" });
+    }
+    await redis.del(`active_screen:${userId}:${sessionId}`);
+    return res.status(200).json({ success: true, message: "Playback session terminated" });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: "Failed to terminate session" });
+  }
+};

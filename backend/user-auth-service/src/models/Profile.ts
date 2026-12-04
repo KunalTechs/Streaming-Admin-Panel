@@ -26,7 +26,7 @@ const profileSchema: Schema<IProfile> = new Schema(
     },
     avatarUrl: {
       type: String,
-      default: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
+      default: "/avatars/avatar-1.svg",
     },
     isKids: {
       type: Boolean,

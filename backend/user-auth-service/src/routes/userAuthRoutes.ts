@@ -10,6 +10,7 @@ import {
   createProfile,
   updateProfile,
   deleteProfile,
+  getAdminConsumerOverview,
 } from "../controllers/userAuthController.js";
 import { verifyUserToken } from "../middleware/verifyUserToken.js";
 
@@ -31,5 +32,8 @@ router.post("/profiles/create", verifyUserToken, createProfile);
 router.put("/profiles/update/:profileId", verifyUserToken, updateProfile);
 router.delete("/profile/:profileId", verifyUserToken, deleteProfile);
 router.delete("/profiles/delete/:profileId", verifyUserToken, deleteProfile);
+
+// Admin Studio Overview Endpoint (verifies Admin JWT internally)
+router.get("/admin/overview", getAdminConsumerOverview);
 
 export default router;

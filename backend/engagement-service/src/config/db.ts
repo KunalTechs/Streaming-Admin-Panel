@@ -20,10 +20,19 @@ export const initDB = async (): Promise<void> => {
                 user_id VARCHAR(255) NOT NULL,
                 video_id VARCHAR(255) NOT NULL,
                 progress_seconds INT NOT NULL DEFAULT 0,
+                duration_seconds INT NOT NULL DEFAULT 0,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 PRIMARY KEY (user_id, video_id)
             );
         `);
+        const [cols] = await dbPool.query<any[]>(
+            "SHOW COLUMNS FROM video_progress LIKE 'duration_seconds'"
+        );
+        if (!Array.isArray(cols) || cols.length === 0) {
+            await dbPool.query(
+                "ALTER TABLE video_progress ADD COLUMN duration_seconds INT NOT NULL DEFAULT 0"
+            );
+        }
         console.log("✅ video_progress table initialized in MySQL");
 
         await dbPool.query(`

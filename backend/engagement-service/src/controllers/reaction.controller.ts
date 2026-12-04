@@ -21,6 +21,15 @@ interface ReactionCountRow extends RowDataPacket {
     count: number;
 }
 
+interface AllReactionSummaryRow extends RowDataPacket {
+    video_id: string;
+    emoji_key: string;
+    count: number;
+}
+
+const POSITIVE_EMOJIS = new Set(["fire", "heart", "mindblown", "laugh", "clap"]);
+const NEGATIVE_EMOJIS = new Set(["sad", "meh", "thumbsdown"]);
+
 interface UserReactionRow extends RowDataPacket {
     emoji_key: string;
 }
@@ -105,6 +114,77 @@ export const getVideoReactions = async (req: Request, res: Response): Promise<Re
     } catch (error) {
         console.error("Get Video Reactions Error:", error);
         return res.status(500).json({ success: false, error: "Failed to fetch reactions" });
+    }
+};
+
+export const getAllReactionSummaries = async (_req: Request, res: Response): Promise<Response | void> => {
+    try {
+        const [rows] = await dbPool.query<AllReactionSummaryRow[]>(
+            `SELECT video_id, emoji_key, COUNT(*) AS count
+             FROM video_reactions
+             GROUP BY video_id, emoji_key`
+        );
+
+        const perVideo: Record<
+            string,
+            {
+                total: number;
+                positiveCount: number;
+                negativeCount: number;
+                topEmoji: string | null;
+                topCount: number;
+                matchPercent: number | null;
+            }
+        > = {};
+
+        for (const row of rows) {
+            const vid = row.video_id;
+            const cnt = Number(row.count) || 0;
+            if (!perVideo[vid]) {
+                perVideo[vid] = {
+                    total: 0,
+                    positiveCount: 0,
+                    negativeCount: 0,
+                    topEmoji: null,
+                    topCount: 0,
+                    matchPercent: null,
+                };
+            }
+            const entry = perVideo[vid];
+            entry.total += cnt;
+            if (POSITIVE_EMOJIS.has(row.emoji_key)) entry.positiveCount += cnt;
+            if (NEGATIVE_EMOJIS.has(row.emoji_key)) entry.negativeCount += cnt;
+            if (cnt > entry.topCount) {
+                entry.topCount = cnt;
+                entry.topEmoji = row.emoji_key;
+            }
+        }
+
+        const summaries: Record<
+            string,
+            {
+                total: number;
+                positiveCount: number;
+                negativeCount: number;
+                topEmoji: string | null;
+                matchPercent: number | null;
+            }
+        > = {};
+
+        for (const [vid, entry] of Object.entries(perVideo)) {
+            summaries[vid] = {
+                total: entry.total,
+                positiveCount: entry.positiveCount,
+                negativeCount: entry.negativeCount,
+                topEmoji: entry.topEmoji,
+                matchPercent: entry.total > 0 ? Math.round((entry.positiveCount / entry.total) * 100) : null,
+            };
+        }
+
+        return res.status(200).json({ success: true, summaries });
+    } catch (error) {
+        console.error("Get Reaction Summaries Error:", error);
+        return res.status(500).json({ success: false, error: "Failed to fetch reaction summaries" });
     }
 };
 
