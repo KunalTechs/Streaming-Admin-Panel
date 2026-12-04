@@ -4,6 +4,11 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { Redis } from "ioredis";
+import {
+  buildLiveVisibilityWhere,
+  normalizePublishStatus,
+  parseOptionalDate,
+} from "../utils/publishFilter.js";
 
 const extractS3Key = (url: string | null): string | null => {
   if (!url) return null;
@@ -39,6 +44,17 @@ const parseOptionalInt = (value: unknown): number | null => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 };
 
+const VALID_MATURITY_RATINGS = new Set(["U", "U/A 7+", "U/A 13+", "U/A 16+", "A 18+"]);
+
+const normalizeMaturityRating = (value: unknown): string => {
+  const str = String(value || "").trim().toUpperCase();
+  if (VALID_MATURITY_RATINGS.has(str)) return str;
+  if (str === "A" || str === "18+") return "A 18+";
+  if (str === "16+") return "U/A 16+";
+  if (str === "7+") return "U/A 7+";
+  return "U/A 13+";
+};
+
 // Upload Video
 export const uploadVideo = async (req: Request, res: Response): Promise<any> => {
   try {
@@ -49,10 +65,19 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
       description,
       fileKey,
       thumbnailKey,
+      backdropKey,
+      backdropUrl,
+      releaseYear,
+      maturityRating,
       tags,
       subtitles,
       contentType,
       isFeatured,
+      heroOrder,
+      heroExpireAt,
+      publishStatus,
+      publishAt,
+      expireAt,
       durationLabel,
       seriesId,
       seasonNumber,
@@ -93,10 +118,20 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
           filename: fileKey,
           url: `${process.env.CLOUDFRONT_URL}/${fileKey}`,
           thumbnailUrl: thumbnailKey ? `${process.env.CLOUDFRONT_URL}/${thumbnailKey}` : null,
+          backdropUrl: backdropKey
+            ? `${process.env.CLOUDFRONT_URL}/${backdropKey}`
+            : backdropUrl || null,
+          releaseYear: parseOptionalInt(releaseYear) || new Date().getFullYear(),
+          maturityRating: normalizeMaturityRating(maturityRating),
           categoryId: categoryId || null,
           tags: cleanedTags,
           contentType: resolvedType,
           isFeatured: Boolean(isFeatured),
+          heroOrder: parseOptionalInt(heroOrder),
+          heroExpireAt: parseOptionalDate(heroExpireAt),
+          publishStatus: normalizePublishStatus(publishStatus),
+          publishAt: parseOptionalDate(publishAt),
+          expireAt: parseOptionalDate(expireAt),
           durationLabel: durationLabel ? String(durationLabel).trim() : null,
           ...(cleanedSeriesId ? { series: { connect: { id: cleanedSeriesId } } } : {}),
           seasonNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(seasonNumber) : null,
@@ -216,7 +251,16 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
       tags,
       contentType,
       isFeatured,
+      heroOrder,
+      heroExpireAt,
+      publishStatus,
+      publishAt,
+      expireAt,
       durationLabel,
+      releaseYear,
+      maturityRating,
+      backdropKey,
+      backdropUrl,
       seriesId,
       seasonNumber,
       episodeNumber,
@@ -252,12 +296,34 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
           tags: cleanedTags,
           contentType: resolvedType,
           isFeatured: isFeatured !== undefined ? Boolean(isFeatured) : existing.isFeatured,
+          heroOrder: heroOrder !== undefined ? parseOptionalInt(heroOrder) : existing.heroOrder,
+          heroExpireAt:
+            heroExpireAt !== undefined ? parseOptionalDate(heroExpireAt) : existing.heroExpireAt,
+          publishStatus:
+            publishStatus !== undefined
+              ? normalizePublishStatus(publishStatus)
+              : existing.publishStatus,
+          publishAt: publishAt !== undefined ? parseOptionalDate(publishAt) : existing.publishAt,
+          expireAt: expireAt !== undefined ? parseOptionalDate(expireAt) : existing.expireAt,
           durationLabel:
             durationLabel !== undefined
               ? durationLabel
                 ? String(durationLabel).trim()
                 : null
               : existing.durationLabel,
+          releaseYear:
+            releaseYear !== undefined ? parseOptionalInt(releaseYear) : existing.releaseYear,
+          maturityRating:
+            maturityRating !== undefined
+              ? normalizeMaturityRating(maturityRating)
+              : existing.maturityRating,
+          ...(backdropKey || backdropUrl !== undefined
+            ? {
+                backdropUrl: backdropKey
+                  ? `${process.env.CLOUDFRONT_URL}/${backdropKey}`
+                  : backdropUrl || null,
+              }
+            : {}),
           seriesId: cleanedSeriesId,
           seasonNumber:
             resolvedType === "SERIES"
@@ -323,10 +389,13 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
       contentType,
       seriesId,
       featured,
+      sort,
+      publishedOnly,
     } = req.query;
 
     const p = parseInt(page as string) || 1;
     const l = parseInt(limit as string) || 10;
+    const enforcePublished = !req.user || publishedOnly === "true";
 
     const queryFilter: any = {
       ...(search ? { title: { contains: search as string } } : {}),
@@ -335,6 +404,7 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
       ...(contentType ? { contentType: normalizeContentType(contentType) } : {}),
       ...(seriesId ? { seriesId: seriesId as string } : {}),
       ...(featured === "true" ? { isFeatured: true } : {}),
+      ...(enforcePublished ? buildLiveVisibilityWhere() : {}),
     };
 
     const orderBy = seriesId
@@ -343,6 +413,8 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
           { episodeNumber: "asc" as const },
           { createdAt: "asc" as const },
         ]
+      : sort === "trending"
+      ? [{ views: "desc" as const }, { createdAt: "desc" as const }]
       : { createdAt: "desc" as const };
 
     const videos = await prisma.video.findMany({
@@ -403,6 +475,70 @@ export const getVideoById = async (req: Request, res: Response): Promise<any> =>
     res.json({ video });
   } catch (error) {
     res.status(500).json({ error: "Failed to fetch video" });
+  }
+};
+
+export const incrementViewCount = async (req: Request, res: Response): Promise<any> => {
+  try {
+    const id = req.params.id as string;
+    const updated = await prisma.video.update({
+      where: { id },
+      data: { views: { increment: 1 } },
+      select: { id: true, views: true },
+    });
+    res.json({ success: true, id: updated.id, views: updated.views });
+  } catch (error: any) {
+    if (error?.code === "P2025") {
+      return res.status(404).json({ error: "Video not found" });
+    }
+    res.status(500).json({ error: "Failed to increment view count" });
+  }
+};
+
+export const retryTranscode = async (req: Request, res: Response): Promise<any> => {
+  try {
+    const id = req.params.id as string;
+    const video = await prisma.video.findUnique({ where: { id } });
+    if (!video) {
+      return res.status(404).json({ error: "Video not found" });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const resetVideo = await tx.video.update({
+        where: { id },
+        data: { status: "PENDING", isProcessed: false },
+      });
+
+      await tx.outboxEvent.create({
+        data: {
+          aggregateId: video.id,
+          eventType: "VIDEO_UPLOADED",
+          payload: {
+            videoId: video.id,
+            title: video.title,
+            description: video.description,
+            thumbnailUrl: video.thumbnailUrl,
+            category: video.categoryId,
+            tags: video.tags,
+            contentType: video.contentType,
+            isFeatured: video.isFeatured,
+            seriesId: video.seriesId,
+            seasonNumber: video.seasonNumber,
+            episodeNumber: video.episodeNumber,
+            fileKey: video.filename,
+            subtitles: [],
+            adminId: video.authorId,
+          },
+        },
+      });
+
+      return resetVideo;
+    });
+
+    res.json({ success: true, message: "Transcode job re-queued via Outbox", video: updated });
+  } catch (error) {
+    console.error("Retry Transcode Error:", error);
+    res.status(500).json({ error: "Failed to retry transcoding job" });
   }
 };
 

@@ -27,9 +27,19 @@ export const optionalVerifyToken = (req: Request, res: Response, next: NextFunct
 
     try {
         const verified = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as UserPayload;
-        req.user = verified;
+        if (verified && (verified.role === "admin" || verified.role === "superadmin")) {
+            req.user = verified;
+        }
     } catch (error) {}
     next();
+};
+
+export const isAdmin = (req: Request, res: Response, next: NextFunction): Response | void => {
+    if (req.user && (req.user.role === "admin" || req.user.role === "superadmin")) {
+        next();
+    } else {
+        return res.status(403).json({ error: "Permission Denied. Admin access required." });
+    }
 };
 
 export const isSuperAdmin = (req: Request, res: Response, next: NextFunction): Response | void => {

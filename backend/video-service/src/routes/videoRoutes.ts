@@ -1,20 +1,46 @@
 import express from "express";
 import multer from "multer";
-import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey, getVideoById } from "../controllers/videoController.js";
+import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey, getVideoById, incrementViewCount, retryTranscode } from "../controllers/videoController.js";
 import { getSeriesList, getSeriesById, createSeries, updateSeries, deleteSeries } from "../controllers/seriesController.js";
-import { isSuperAdmin, verifyToken, optionalVerifyToken } from "../middleware/verifyToken.js";
+import {
+  getHomeMerchandising,
+  getAdminMerchandisingOverview,
+  updateHeroOrder,
+  updatePublishSchedule,
+  createCollection,
+  updateCollection,
+  reorderCollections,
+  deleteCollection,
+} from "../controllers/merchandisingController.js";
+import { isAdmin, verifyToken, optionalVerifyToken } from "../middleware/verifyToken.js";
 
 const router = express.Router();
+
+// Merchandising, Hero Spotlight Ordering & Scheduled Collections
+router.get('/merchandising/home', optionalVerifyToken, getHomeMerchandising);
+router.get('/merchandising/admin', verifyToken, isAdmin, getAdminMerchandisingOverview);
+router.put('/merchandising/hero-order', verifyToken, isAdmin, updateHeroOrder);
+router.put('/merchandising/schedule', verifyToken, isAdmin, updatePublishSchedule);
+router.put('/merchandising/collections/reorder', verifyToken, isAdmin, reorderCollections);
+router.post('/merchandising/collections', verifyToken, isAdmin, createCollection);
+router.put('/merchandising/collections/:id', verifyToken, isAdmin, updateCollection);
+router.delete('/merchandising/collections/:id', verifyToken, isAdmin, deleteCollection);
 
 // Web Series / TV Shows management & catalog routes
 router.get('/series', optionalVerifyToken, getSeriesList);
 router.get('/series/:id', optionalVerifyToken, getSeriesById);
-router.post('/series', verifyToken, createSeries);
-router.put('/series/:id', verifyToken, updateSeries);
-router.delete('/series/:id', verifyToken, deleteSeries);
+router.post('/series', verifyToken, isAdmin, createSeries);
+router.put('/series/:id', verifyToken, isAdmin, updateSeries);
+router.delete('/series/:id', verifyToken, isAdmin, deleteSeries);
 
 // for public & admin get video detail by ID
 router.get('/detail/:id', optionalVerifyToken, getVideoById);
+
+// Retry failed/pending transcode job
+router.post('/:id/retry-transcode', verifyToken, isAdmin, retryTranscode);
+
+// Track real playback views
+router.post('/:id/view', optionalVerifyToken, incrementViewCount);
 
 
 
@@ -30,13 +56,13 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 // for video upload
-router.post("/upload", verifyToken, upload.single("video"), uploadVideo);
+router.post("/upload", verifyToken, isAdmin, upload.single("video"), uploadVideo);
 
 // for delete video
-router.delete('/:id', verifyToken, deleteVideo);
+router.delete('/:id', verifyToken, isAdmin, deleteVideo);
 
 // for update video
-router.put('/:id', verifyToken, updateVideo);
+router.put('/:id', verifyToken, isAdmin, updateVideo);
 
 // for public & admin get videos
 router.get('/', optionalVerifyToken, getVideos);

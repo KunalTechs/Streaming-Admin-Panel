@@ -92,11 +92,43 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
           const eventName = payload.event || payload.type;
           const data = payload.data || payload;
           if (eventName === "TRANSCODING_FINISHED") {
-            const { videoId, hlsKey } = data;
+            const {
+              videoId,
+              hlsKey,
+              durationSeconds,
+              fps,
+              maxResolution,
+              audioTracks,
+              subtitleTracks,
+              fallbackPosterKey,
+              isEncrypted,
+            } = data;
 
-            console.log(`🎬 Transcoding complete for ${videoId}. Updating URL...`);
+            console.log(`🎬 Transcoding complete for ${videoId}. Updating URL & technical specs...`);
             const storageBase = process.env.CLOUDFRONT_URL || "http://localhost:9000/videos";
             const hlsUrl = `${storageBase}/${hlsKey}`;
+            const existingVideo = await prisma.video.findUnique({ where: { id: videoId } });
+
+            const formatAutoDuration = (secs?: number): string | null => {
+              if (!secs || secs <= 0) return null;
+              const h = Math.floor(secs / 3600);
+              const m = Math.floor((secs % 3600) / 60);
+              const s = secs % 60;
+              if (h > 0) return `${h}h ${m}m`;
+              if (m > 0) return `${m}m${s > 0 && m < 10 ? ` ${s}s` : ""}`;
+              return `${s}s`;
+            };
+
+            const audioLanguages = Array.isArray(audioTracks)
+              ? audioTracks.map((t: any) => t?.label).filter(Boolean)
+              : undefined;
+            const subtitleLanguages = Array.isArray(subtitleTracks)
+              ? subtitleTracks.map((t: any) => t?.label).filter(Boolean)
+              : undefined;
+            const parsedDuration =
+              typeof durationSeconds === "number" && durationSeconds > 0
+                ? Math.round(durationSeconds)
+                : undefined;
 
             await prisma.video.update({
               where: { id: videoId },
@@ -105,6 +137,18 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
                 hlsUrl: hlsUrl,
                 status: "READY",
                 isProcessed: true,
+                ...(parsedDuration ? { durationSeconds: parsedDuration } : {}),
+                ...(!existingVideo?.durationLabel && parsedDuration
+                  ? { durationLabel: formatAutoDuration(parsedDuration) }
+                  : {}),
+                ...(typeof fps === "number" && fps > 0 ? { fps: Math.round(fps) } : {}),
+                ...(maxResolution ? { maxResolution: String(maxResolution) } : {}),
+                ...(audioLanguages ? { audioLanguages } : {}),
+                ...(subtitleLanguages ? { subtitleLanguages } : {}),
+                ...(typeof isEncrypted === "boolean" ? { isEncrypted } : {}),
+                ...(!existingVideo?.thumbnailUrl && fallbackPosterKey
+                  ? { thumbnailUrl: `${storageBase}/${fallbackPosterKey}` }
+                  : {}),
               },
             });
             console.log(`✅ Video ${videoId} is now LIVE.`);

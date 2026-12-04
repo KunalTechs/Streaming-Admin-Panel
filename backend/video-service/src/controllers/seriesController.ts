@@ -1,5 +1,10 @@
 import { Request, Response } from "express";
 import prisma from "../config/prisma.js";
+import {
+  buildLiveVisibilityWhere,
+  normalizePublishStatus,
+  parseOptionalDate,
+} from "../utils/publishFilter.js";
 
 const normalizeTags = (tags: unknown): string[] => {
   if (Array.isArray(tags)) {
@@ -22,16 +27,32 @@ const resolveThumbnailUrl = (thumbnailKey?: string | null, thumbnailUrl?: string
   return thumbnailUrl || null;
 };
 
+const parseOptionalInt = (value: unknown): number | null => {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+const VALID_MATURITY_RATINGS = new Set(["U", "U/A 7+", "U/A 13+", "U/A 16+", "A 18+"]);
+
+const normalizeMaturityRating = (value: unknown): string => {
+  const str = String(value || "").trim().toUpperCase();
+  return VALID_MATURITY_RATINGS.has(str) ? str : "U/A 13+";
+};
+
 /**
  * List Web Series / TV Shows with ordered episodes.
  */
 export const getSeriesList = async (req: Request, res: Response): Promise<any> => {
   try {
-    const { categoryId, search = "" } = req.query;
+    const { categoryId, search = "", publishedOnly } = req.query;
+    const enforcePublished = !req.user || publishedOnly === "true";
+    const liveWhere = buildLiveVisibilityWhere();
 
     const whereFilter: any = {
       ...(search ? { title: { contains: search as string } } : {}),
       ...(categoryId ? { categoryId: categoryId as string } : {}),
+      ...(enforcePublished ? liveWhere : {}),
     };
 
     const series = await prisma.series.findMany({
@@ -39,6 +60,7 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
       include: {
         author: { select: { username: true, email: true } },
         episodes: {
+          ...(enforcePublished ? { where: liveWhere } : {}),
           orderBy: [
             { seasonNumber: "asc" },
             { episodeNumber: "asc" },
@@ -52,10 +74,19 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
             url: true,
             hlsUrl: true,
             thumbnailUrl: true,
+            backdropUrl: true,
+            releaseYear: true,
+            maturityRating: true,
             status: true,
             tags: true,
             contentType: true,
             durationLabel: true,
+            durationSeconds: true,
+            maxResolution: true,
+            fps: true,
+            audioLanguages: true,
+            subtitleLanguages: true,
+            isEncrypted: true,
             seasonNumber: true,
             episodeNumber: true,
             views: true,
@@ -114,9 +145,18 @@ export const createSeries = async (req: Request, res: Response): Promise<any> =>
       description,
       thumbnailKey,
       thumbnailUrl,
+      backdropKey,
+      backdropUrl,
+      releaseYear,
+      maturityRating,
       categoryId,
       tags,
       isFeatured,
+      heroOrder,
+      heroExpireAt,
+      publishStatus,
+      publishAt,
+      expireAt,
       adminId,
       adminEmail,
     } = req.body;
@@ -134,9 +174,17 @@ export const createSeries = async (req: Request, res: Response): Promise<any> =>
         title: String(title).trim(),
         description: description || "",
         thumbnailUrl: resolveThumbnailUrl(thumbnailKey, thumbnailUrl),
+        backdropUrl: resolveThumbnailUrl(backdropKey, backdropUrl),
+        releaseYear: parseOptionalInt(releaseYear) || new Date().getFullYear(),
+        maturityRating: normalizeMaturityRating(maturityRating),
         categoryId: categoryId || null,
         tags: normalizeTags(tags),
         isFeatured: Boolean(isFeatured),
+        heroOrder: parseOptionalInt(heroOrder),
+        heroExpireAt: parseOptionalDate(heroExpireAt),
+        publishStatus: normalizePublishStatus(publishStatus),
+        publishAt: parseOptionalDate(publishAt),
+        expireAt: parseOptionalDate(expireAt),
         author: {
           connectOrCreate: {
             where: { id: cleanedAdminId },
@@ -167,7 +215,24 @@ export const createSeries = async (req: Request, res: Response): Promise<any> =>
 export const updateSeries = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
-    const { title, description, thumbnailKey, thumbnailUrl, categoryId, tags, isFeatured } = req.body;
+    const {
+      title,
+      description,
+      thumbnailKey,
+      thumbnailUrl,
+      backdropKey,
+      backdropUrl,
+      releaseYear,
+      maturityRating,
+      categoryId,
+      tags,
+      isFeatured,
+      heroOrder,
+      heroExpireAt,
+      publishStatus,
+      publishAt,
+      expireAt,
+    } = req.body;
 
     const existing = await prisma.series.findUnique({ where: { id } });
     if (!existing) {
@@ -182,8 +247,25 @@ export const updateSeries = async (req: Request, res: Response): Promise<any> =>
         categoryId: categoryId !== undefined ? categoryId || null : existing.categoryId,
         tags: tags !== undefined ? normalizeTags(tags) : (existing.tags as any),
         isFeatured: isFeatured !== undefined ? Boolean(isFeatured) : existing.isFeatured,
+        heroOrder: heroOrder !== undefined ? parseOptionalInt(heroOrder) : existing.heroOrder,
+        heroExpireAt:
+          heroExpireAt !== undefined ? parseOptionalDate(heroExpireAt) : existing.heroExpireAt,
+        publishStatus:
+          publishStatus !== undefined
+            ? normalizePublishStatus(publishStatus)
+            : existing.publishStatus,
+        publishAt: publishAt !== undefined ? parseOptionalDate(publishAt) : existing.publishAt,
+        expireAt: expireAt !== undefined ? parseOptionalDate(expireAt) : existing.expireAt,
+        releaseYear: releaseYear !== undefined ? parseOptionalInt(releaseYear) : existing.releaseYear,
+        maturityRating:
+          maturityRating !== undefined
+            ? normalizeMaturityRating(maturityRating)
+            : existing.maturityRating,
         ...(thumbnailKey || thumbnailUrl !== undefined
           ? { thumbnailUrl: resolveThumbnailUrl(thumbnailKey, thumbnailUrl) }
+          : {}),
+        ...(backdropKey || backdropUrl !== undefined
+          ? { backdropUrl: resolveThumbnailUrl(backdropKey, backdropUrl) }
           : {}),
       },
       include: {

@@ -17,53 +17,80 @@ model Admin {
 }
 
 model Series {
-  id           String   @id @default(uuid())
-  title        String
-  description  String?  @db.Text
-  thumbnailUrl String?
-  tags         Json?    @default("[]")
-  categoryId   String?
-  isFeatured   Boolean  @default(false)
-  authorId     String
-  author       Admin    @relation(fields: [authorId], references: [id])
-  episodes     Video[]
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String        @id @default(uuid())
+  title          String
+  description    String?       @db.Text
+  thumbnailUrl   String?
+  backdropUrl    String?
+  releaseYear    Int?
+  maturityRating String        @default("U/A 13+")
+  tags           Json?         @default("[]")
+  categoryId     String?
+  isFeatured     Boolean       @default(false)
+  heroOrder      Int?
+  heroExpireAt   DateTime?
+  publishStatus  PublishStatus @default(PUBLISHED)
+  publishAt      DateTime?
+  expireAt       DateTime?
+  authorId       String
+  author         Admin         @relation(fields: [authorId], references: [id])
+  episodes       Video[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   @@index([authorId])
   @@index([categoryId])
+  @@index([publishStatus, isFeatured, heroOrder])
 }
 
 model Video {
-  id            String      @id @default(uuid())
+  id            String        @id @default(uuid())
   title         String
-  description   String?     @db.Text
-  tags          Json?       @default("[]")
-  contentType   ContentType @default(MOVIE)
-  isFeatured    Boolean     @default(false)
+  description   String?       @db.Text
+  tags          Json?         @default("[]")
+  contentType   ContentType   @default(MOVIE)
+  isFeatured    Boolean       @default(false)
+  heroOrder     Int?
+  heroExpireAt  DateTime?
+  publishStatus PublishStatus @default(PUBLISHED)
+  publishAt     DateTime?
+  expireAt      DateTime?
   durationLabel String?
+
+  // Editorial metadata
+  releaseYear    Int?
+  maturityRating String  @default("U/A 13+")
+  backdropUrl    String?
+
+  // Technical telemetry auto-populated by transcoder
+  durationSeconds   Int?
+  maxResolution     String?
+  fps               Int?
+  audioLanguages    Json?
+  subtitleLanguages Json?
+  isEncrypted       Boolean @default(false)
 
   // Series & Episode hierarchy (for Web Series / TV Shows)
   seriesId      String?
-  series        Series?     @relation(fields: [seriesId], references: [id], onDelete: SetNull)
+  series        Series? @relation(fields: [seriesId], references: [id], onDelete: SetNull)
   seasonNumber  Int?
   episodeNumber Int?
 
   // Storage paths
-  url           String // The CloudFront URL for the raw video
-  hlsUrl        String? // The CloudFront URL for the .m3u8 playlist
-  filename      String      @unique // The S3 Key (e.g., raw-videos/uuid.mp4)
-  thumbnailUrl  String?
+  url          String // The CloudFront URL for the raw video
+  hlsUrl       String? // The CloudFront URL for the .m3u8 playlist
+  filename     String  @unique // The S3 Key (e.g., raw-videos/uuid.mp4)
+  thumbnailUrl String?
 
   // Processing state
-  isProcessed   Boolean     @default(false)
-  status        Status      @default(PENDING)
-  views         Int         @default(0)
+  isProcessed Boolean @default(false)
+  status      Status  @default(PENDING)
+  views       Int     @default(0)
 
   // Microservice Links
-  categoryId    String? // Link to Category Service ID
-  authorId      String
-  author        Admin       @relation(fields: [authorId], references: [id])
+  categoryId String? // Link to Category Service ID
+  authorId   String
+  author     Admin   @relation(fields: [authorId], references: [id])
 
   // Timestamps
   createdAt      DateTime  @default(now())
@@ -73,13 +100,49 @@ model Video {
   @@index([authorId])
   @@index([categoryId])
   @@index([contentType])
+  @@index([publishStatus, isFeatured, heroOrder])
   @@index([seriesId, seasonNumber, episodeNumber])
+}
+
+model Collection {
+  id           String           @id @default(uuid())
+  title        String
+  subtitle     String?
+  badge        String?
+  layout       String           @default("PORTRAIT")
+  displayOrder Int              @default(0)
+  isActive     Boolean          @default(true)
+  publishAt    DateTime?
+  expireAt     DateTime?
+  items        CollectionItem[]
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  @@index([isActive, displayOrder])
+}
+
+model CollectionItem {
+  id           String     @id @default(uuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  videoId      String?
+  seriesId     String?
+  sortOrder    Int        @default(0)
+  createdAt    DateTime   @default(now())
+
+  @@index([collectionId, sortOrder])
 }
 
 enum ContentType {
   MOVIE
   SERIES
   TRAILER
+}
+
+enum PublishStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
 }
 
 enum Status {
