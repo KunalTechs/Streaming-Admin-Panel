@@ -4,6 +4,7 @@ import {
   Trash2,
   Edit3,
   RefreshCw,
+  RotateCcw,
   Eye,
   Save,
   Film,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import { videoService } from '../../services/video.service';
 import { categoryService } from '../../services/category.service';
-import { ContentType, Series, Video } from '../../types/video.types';
+import { ContentType, MATURITY_RATING_OPTIONS, PublishStatus, Series, Video } from '../../types/video.types';
 import { Category } from '../../types/category.types';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
@@ -25,6 +26,13 @@ import { SeriesModal } from '../../components/upload/SeriesModal';
 import { useCategoryStore } from '../../store/useCategoryStore';
 
 type AdminCatalogTab = 'ALL' | 'MOVIE' | 'SERIES' | 'TRAILER' | 'MANAGE_SERIES';
+
+const toLocalInputValue = (iso?: string | null): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
 
 export const VideoManagementPage: React.FC = () => {
   const [videos, setVideos] = useState<Video[]>([]);
@@ -49,7 +57,13 @@ export const VideoManagementPage: React.FC = () => {
   const [editCategoryId, setEditCategoryId] = useState('');
   const [editTags, setEditTags] = useState('');
   const [editIsFeatured, setEditIsFeatured] = useState(false);
+  const [editHeroExpireAt, setEditHeroExpireAt] = useState('');
+  const [editPublishStatus, setEditPublishStatus] = useState<PublishStatus>('PUBLISHED');
+  const [editPublishAt, setEditPublishAt] = useState('');
+  const [editExpireAt, setEditExpireAt] = useState('');
   const [editDurationLabel, setEditDurationLabel] = useState('');
+  const [editReleaseYear, setEditReleaseYear] = useState('');
+  const [editMaturityRating, setEditMaturityRating] = useState('U/A 13+');
   const [editSeriesId, setEditSeriesId] = useState('');
   const [editSeasonNumber, setEditSeasonNumber] = useState('');
   const [editEpisodeNumber, setEditEpisodeNumber] = useState('');
@@ -122,7 +136,13 @@ export const VideoManagementPage: React.FC = () => {
     setEditCategoryId(vid.categoryId || '');
     setEditTags(vid.tags ? vid.tags.join(', ') : '');
     setEditIsFeatured(Boolean(vid.isFeatured));
+    setEditHeroExpireAt(toLocalInputValue(vid.heroExpireAt));
+    setEditPublishStatus((vid.publishStatus as PublishStatus) || 'PUBLISHED');
+    setEditPublishAt(toLocalInputValue(vid.publishAt));
+    setEditExpireAt(toLocalInputValue(vid.expireAt));
     setEditDurationLabel(vid.durationLabel || '');
+    setEditReleaseYear(String(vid.releaseYear || new Date(vid.createdAt || Date.now()).getFullYear()));
+    setEditMaturityRating(vid.maturityRating || 'U/A 13+');
     setEditSeriesId(vid.seriesId || '');
     setEditSeasonNumber(vid.seasonNumber ? String(vid.seasonNumber) : '');
     setEditEpisodeNumber(vid.episodeNumber ? String(vid.episodeNumber) : '');
@@ -140,7 +160,13 @@ export const VideoManagementPage: React.FC = () => {
         tags: tagArray,
         contentType: editContentType,
         isFeatured: editIsFeatured,
+        heroExpireAt: editIsFeatured && editHeroExpireAt ? new Date(editHeroExpireAt).toISOString() : null,
+        publishStatus: editPublishStatus,
+        publishAt: editPublishStatus === 'SCHEDULED' && editPublishAt ? new Date(editPublishAt).toISOString() : null,
+        expireAt: editExpireAt ? new Date(editExpireAt).toISOString() : null,
         durationLabel: editDurationLabel.trim() || null,
+        releaseYear: parseInt(editReleaseYear, 10) || undefined,
+        maturityRating: editMaturityRating,
         seriesId: editContentType === 'SERIES' && editSeriesId ? editSeriesId : null,
         seasonNumber:
           editContentType === 'SERIES' && editSeasonNumber ? parseInt(editSeasonNumber, 10) : null,
@@ -310,7 +336,7 @@ export const VideoManagementPage: React.FC = () => {
                         src={
                           series.thumbnailUrl ||
                           episodes[0]?.thumbnailUrl ||
-                          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80'
+                          '/velorix-poster-fallback.svg'
                         }
                         alt={series.title}
                         className="w-24 h-32 rounded-2xl object-cover bg-slate-900 shrink-0 border border-white/10"
@@ -322,6 +348,17 @@ export const VideoManagementPage: React.FC = () => {
                               <span className="truncate">{series.title}</span>
                               {series.isFeatured && (
                                 <Star className="w-4 h-4 text-[#FDE7C8] fill-current shrink-0" />
+                              )}
+                              {series.publishStatus && series.publishStatus !== 'PUBLISHED' && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border shrink-0 ${
+                                    series.publishStatus === 'SCHEDULED'
+                                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  }`}
+                                >
+                                  {series.publishStatus}
+                                </span>
                               )}
                             </h3>
                             <p className="text-[11px] text-purple-300 font-semibold">
@@ -424,7 +461,7 @@ export const VideoManagementPage: React.FC = () => {
                         <img
                           src={
                             vid.thumbnailUrl ||
-                            'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=120&q=80'
+                            '/velorix-poster-fallback.svg'
                           }
                           alt=""
                           className="w-12 h-8 rounded-lg object-cover bg-slate-800 shrink-0"
@@ -437,12 +474,32 @@ export const VideoManagementPage: React.FC = () => {
                                 <Star className="w-3.5 h-3.5 text-[#FDE7C8] fill-current" />
                               </span>
                             )}
+                            {vid.publishStatus && vid.publishStatus !== 'PUBLISHED' && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border shrink-0 ${
+                                  vid.publishStatus === 'SCHEDULED'
+                                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                }`}
+                              >
+                                {vid.publishStatus}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-slate-400 truncate max-w-xs">{vid.filename}</p>
                         </div>
                       </td>
 
-                      <td className="p-4">{renderTypePill(vid)}</td>
+                      <td className="p-4">
+                        <div className="space-y-1">
+                          {renderTypePill(vid)}
+                          <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-400">
+                            <span>{vid.maturityRating || 'U/A 13+'}</span>
+                            {vid.maxResolution && <span>• {vid.maxResolution}</span>}
+                            {vid.durationLabel && <span>• {vid.durationLabel}</span>}
+                          </div>
+                        </div>
+                      </td>
 
                       <td className="p-4">
                         <Badge status={vid.status || 'READY'} />
@@ -459,6 +516,22 @@ export const VideoManagementPage: React.FC = () => {
                       </td>
 
                       <td className="p-4 text-right space-x-2">
+                        {(vid.status === 'FAILED' || vid.status === 'PENDING') && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                await videoService.retryTranscode(vid.id);
+                                fetchCatalog();
+                              } catch (err: any) {
+                                alert(err.response?.data?.error || 'Failed to retry transcode');
+                              }
+                            }}
+                            className="p-2 rounded-xl text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 transition"
+                            title="Retry Transcode"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           onClick={() => openEditModal(vid)}
                           className="p-2 rounded-xl text-slate-400 hover:text-purple-300 hover:bg-purple-500/10 transition"
@@ -583,6 +656,31 @@ export const VideoManagementPage: React.FC = () => {
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Release Year"
+                  type="number"
+                  min={1950}
+                  max={2035}
+                  value={editReleaseYear}
+                  onChange={(e) => setEditReleaseYear(e.target.value)}
+                />
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Maturity Rating</label>
+                  <select
+                    value={editMaturityRating}
+                    onChange={(e) => setEditMaturityRating(e.target.value)}
+                    className="w-full bg-slate-900 border border-white/10 text-sm text-white rounded-xl p-2.5 outline-none focus:border-purple-500"
+                  >
+                    {MATURITY_RATING_OPTIONS.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <Input
                 label="Tags (Comma separated)"
                 placeholder="4k, action, trailer"
@@ -600,6 +698,64 @@ export const VideoManagementPage: React.FC = () => {
                 <Star className="w-4 h-4 text-[#FDE7C8]" />
                 <span className="text-xs font-semibold text-white">Feature on Home Hero Banner</span>
               </label>
+
+              {editIsFeatured && (
+                <div className="p-3 rounded-xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-[#FDE7C8] block">Hero Banner Expire At</span>
+                    <span className="text-[11px] text-slate-400">
+                      Removes from Hero only; keeps title live in catalog
+                    </span>
+                  </div>
+                  <input
+                    type="datetime-local"
+                    value={editHeroExpireAt}
+                    onChange={(e) => setEditHeroExpireAt(e.target.value)}
+                    className="px-3 py-1.5 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                  />
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 tracking-wider uppercase mb-1">
+                    Release Status
+                  </label>
+                  <select
+                    value={editPublishStatus}
+                    onChange={(e) => setEditPublishStatus(e.target.value as PublishStatus)}
+                    className="w-full px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                  >
+                    <option value="PUBLISHED">Published</option>
+                    <option value="SCHEDULED">Scheduled</option>
+                    <option value="DRAFT">Draft</option>
+                  </select>
+                </div>
+                {editPublishStatus === 'SCHEDULED' && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 tracking-wider uppercase mb-1">
+                      Publish At
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={editPublishAt}
+                      onChange={(e) => setEditPublishAt(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 tracking-wider uppercase mb-1">
+                    Catalog Expire At
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={editExpireAt}
+                    onChange={(e) => setEditExpireAt(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                  />
+                </div>
+              </div>
 
               <div className="flex items-center justify-end gap-3 pt-2">
                 <Button variant="glass" type="button" onClick={() => setEditingVideo(null)}>

@@ -67,11 +67,11 @@ export const CategoryManagementPage: React.FC = () => {
           <div key={cat.id} className="glass-panel rounded-3xl p-6 border border-white/10 space-y-4 flex flex-col justify-between">
             <div className="space-y-2">
               <div className="flex items-center gap-2">
-                <FolderTree className="w-5 h-5 text-indigo-400" />
+                <FolderTree className="w-5 h-5 text-[#8B3DFF]" />
                 <h3 className="font-bold text-base text-white">{cat.name}</h3>
               </div>
               <p className="text-xs text-slate-400 line-clamp-2">{cat.description || 'No description'}</p>
-              <span className="inline-block text-[10px] font-mono text-indigo-300 bg-indigo-500/10 px-2 py-0.5 rounded-md">
+              <span className="inline-block text-[10px] font-mono text-purple-300 bg-[#8B3DFF]/15 px-2 py-0.5 rounded-md">
                 slug: {cat.slug}
               </span>
             </div>

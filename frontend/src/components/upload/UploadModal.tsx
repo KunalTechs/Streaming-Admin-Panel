@@ -20,7 +20,7 @@ import { categoryService } from '../../services/category.service';
 import { useCategoryStore } from '../../store/useCategoryStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { Category } from '../../types/category.types';
-import { ContentType, Series } from '../../types/video.types';
+import { ContentType, MATURITY_RATING_OPTIONS, PublishStatus, Series } from '../../types/video.types';
 import { TranscodeProgress } from './TranscodeProgress';
 
 interface UploadModalProps {
@@ -86,7 +86,13 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [contentType, setContentType] = useState<ContentType>(defaultContentType);
   const [categoryId, setCategoryId] = useState('');
   const [tagsText, setTagsText] = useState('');
+  const [releaseYear, setReleaseYear] = useState(String(new Date().getFullYear()));
+  const [maturityRating, setMaturityRating] = useState('U/A 13+');
   const [isFeatured, setIsFeatured] = useState(false);
+  const [heroExpireAt, setHeroExpireAt] = useState('');
+  const [publishStatus, setPublishStatus] = useState<PublishStatus>('PUBLISHED');
+  const [publishAt, setPublishAt] = useState('');
+  const [expireAt, setExpireAt] = useState('');
   const [durationLabel, setDurationLabel] = useState('');
 
   // Multi-Episode Series States
@@ -101,6 +107,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
+  const [backdropFile, setBackdropFile] = useState<File | null>(null);
   const [subtitleFiles, setSubtitleFiles] = useState<SubtitleAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
@@ -190,9 +197,16 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     setDescription('');
     setTagsText('');
     setDurationLabel('');
+    setReleaseYear(String(new Date().getFullYear()));
+    setMaturityRating('U/A 13+');
     setIsFeatured(false);
+    setHeroExpireAt('');
+    setPublishStatus('PUBLISHED');
+    setPublishAt('');
+    setExpireAt('');
     setVideoFile(null);
     setThumbnailFile(null);
+    setBackdropFile(null);
     setSubtitleFiles([]);
     setUploadPercent(0);
     setShowInlineSeriesCreate(false);
@@ -222,7 +236,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         setUploadPercent(15 + Math.round(percent * 0.7));
       });
 
-      // 2. Upload Thumbnail (Optional)
+      // 2. Upload Portrait Thumbnail & Widescreen Backdrop (Optional)
       let thumbnailKey = '';
       if (thumbnailFile) {
         const thumbRes = await uploadService.getPresignedUrl(
@@ -232,6 +246,17 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         );
         await uploadService.uploadFileDirectToUrl(thumbRes.uploadUrl, thumbnailFile);
         thumbnailKey = thumbRes.fileKey;
+      }
+
+      let backdropKey = '';
+      if (backdropFile) {
+        const bgRes = await uploadService.getPresignedUrl(
+          backdropFile.name,
+          backdropFile.type,
+          'thumbnails'
+        );
+        await uploadService.uploadFileDirectToUrl(bgRes.uploadUrl, backdropFile);
+        backdropKey = bgRes.fileKey;
       }
 
       // 3. Upload External Subtitles (Optional .srt / .vtt / .ass)
@@ -259,10 +284,17 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         description,
         fileKey,
         thumbnailKey: thumbnailKey || undefined,
+        backdropKey: backdropKey || undefined,
+        releaseYear: parseInt(releaseYear, 10) || new Date().getFullYear(),
+        maturityRating,
         categoryId: categoryId || undefined,
         tags,
         contentType,
         isFeatured,
+        heroExpireAt: isFeatured && heroExpireAt ? new Date(heroExpireAt).toISOString() : undefined,
+        publishStatus,
+        publishAt: publishStatus === 'SCHEDULED' && publishAt ? new Date(publishAt).toISOString() : undefined,
+        expireAt: expireAt ? new Date(expireAt).toISOString() : undefined,
         durationLabel: durationLabel.trim() || undefined,
         seriesId: contentType === 'SERIES' && seriesId ? seriesId : undefined,
         seasonNumber:
@@ -505,6 +537,34 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Input
+              label="Release Year"
+              type="number"
+              min={1950}
+              max={2035}
+              value={releaseYear}
+              onChange={(e) => setReleaseYear(e.target.value)}
+            />
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
+                Maturity Rating
+              </label>
+              <select
+                className="w-full glass-input rounded-xl p-2.5 text-sm bg-slate-900"
+                value={maturityRating}
+                onChange={(e) => setMaturityRating(e.target.value)}
+              >
+                {MATURITY_RATING_OPTIONS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
             {(contentType === 'TRAILER' || contentType === 'SERIES') && (
               <Input
@@ -532,6 +592,67 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             </label>
           </div>
 
+          {isFeatured && (
+            <div className="p-3.5 rounded-xl bg-[#8B3DFF]/10 border border-[#8B3DFF]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-xs font-bold text-[#FDE7C8] block">Hero Banner Expire At (Optional)</span>
+                <span className="text-[11px] text-slate-400">
+                  Removes from Hero Banner after this time; title stays live in Movies/Series/Search
+                </span>
+              </div>
+              <input
+                type="datetime-local"
+                value={heroExpireAt}
+                onChange={(e) => setHeroExpireAt(e.target.value)}
+                className="px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+              />
+            </div>
+          )}
+
+          {/* Release Scheduling */}
+          <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
+                  Release Status
+                </label>
+                <select
+                  value={publishStatus}
+                  onChange={(e) => setPublishStatus(e.target.value as PublishStatus)}
+                  className="w-full px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                >
+                  <option value="PUBLISHED">Published (Live Now)</option>
+                  <option value="SCHEDULED">Scheduled Release</option>
+                  <option value="DRAFT">Draft (Hidden)</option>
+                </select>
+              </div>
+              {publishStatus === 'SCHEDULED' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
+                    Publish At
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={publishAt}
+                    onChange={(e) => setPublishAt(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
+                  Catalog Expire At (Optional)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={expireAt}
+                  onChange={(e) => setExpireAt(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                />
+              </div>
+            </div>
+          </div>
+
           {/* Video Dropzone */}
           <div>
             <label className="block text-xs font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
@@ -554,17 +675,34 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             </div>
           </div>
 
-          {/* Thumbnail Dropzone */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
-              Poster Thumbnail (Optional)
-            </label>
-            <input
-              type="file"
-              accept="image/*"
-              className="block w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-purple-600/20 file:text-purple-300 hover:file:bg-purple-600/30"
-              onChange={(e) => setThumbnailFile(e.target.files?.[0] || null)}
-            />
+          {/* Artwork Dropzones: Portrait Poster & Landscape Hero Backdrop */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
+                Portrait Poster (2:3 Card)
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                className="block w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-purple-600/20 file:text-purple-300 hover:file:bg-purple-600/30"
+                onChange={(e) => setThumbnailFile(e.target.files?.[0] || null)}
+              />
+              <span className="text-[10px] text-slate-500 block mt-1">
+                Optional — auto-captured from video frame if omitted
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 tracking-wider uppercase mb-1.5">
+                16:9 Backdrop (Hero & Hover)
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                className="block w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-rose-600/20 file:text-rose-300 hover:file:bg-rose-600/30"
+                onChange={(e) => setBackdropFile(e.target.files?.[0] || null)}
+              />
+            </div>
           </div>
 
           {/* Multi-Subtitle Attachments */}

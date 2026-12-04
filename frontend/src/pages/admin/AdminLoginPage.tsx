@@ -31,7 +31,7 @@ export const AdminLoginPage: React.FC = () => {
       };
 
       login(userObj, response.token || 'mock_jwt_token');
-      navigate('/admin/dashboard');
+      navigate('/dashboard');
     } catch (err: any) {
       setError(err.response?.data?.error || err.message || 'Login failed');
     } finally {
