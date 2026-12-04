@@ -11,27 +11,31 @@ const SERVICES = [
   { name: 'ENGAGEMENT', dir: 'backend/engagement-service', port: 4006, color: '\x1b[35m' },
   { name: 'USER-AUTH', dir: 'backend/user-auth-service', port: 4007, color: '\x1b[96m' },
   { name: 'SESSIONS', dir: 'backend/playback-session-service', port: 4008, color: '\x1b[92m' },
-  { name: 'TRANSCODER', dir: 'backend/transcoder-worker', port: 9100, color: '\x1b[93m' },
-  { name: 'FRONTEND', dir: 'frontend', port: 3000, color: '\x1b[95m' },
+  { name: 'TRANSCODER', dir: 'backend/transcoder-worker', port: 9100, color: '\x1b[93m', script: 'dev' },
+  { name: 'USER-PORTAL', dir: 'frontend', port: 3001, color: '\x1b[95m', script: 'dev:user' },
+  { name: 'ADMIN-STUDIO', dir: 'frontend', port: 3002, color: '\x1b[36m', script: 'dev:admin' },
 ];
 
 const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
 
 const isBackendOnly = process.argv.includes('--backend-only') || process.argv.includes('--backend');
-const activeServices = isBackendOnly ? SERVICES.filter(s => s.name !== 'FRONTEND') : SERVICES;
+const activeServices = isBackendOnly
+  ? SERVICES.filter((s) => s.name !== 'USER-PORTAL' && s.name !== 'ADMIN-STUDIO')
+  : SERVICES;
 
 console.log(`${BOLD}\x1b[94m============================================================${RESET}`);
-console.log(`${BOLD}\x1b[94m   Starting StreamPulse ${isBackendOnly ? 'Backend Microservices' : 'Platform & Frontend Portal'}     ${RESET}`);
+console.log(`${BOLD}\x1b[94m   Starting Velorix ${isBackendOnly ? 'Backend Microservices' : 'User Portal (:3001) & Admin Studio (:3002)'}     ${RESET}`);
 console.log(`${BOLD}\x1b[94m============================================================${RESET}\n`);
 
 const children = [];
 
 function startService(svc) {
   const fullDir = path.resolve(__dirname, svc.dir);
-  console.log(`${svc.color}[${svc.name}]${RESET} Launching in ${svc.dir}...`);
+  const npmScript = svc.script || 'dev';
+  console.log(`${svc.color}[${svc.name}]${RESET} Launching in ${svc.dir} (npm run ${npmScript})...`);
 
-  const child = spawn('npm', ['run', 'dev'], {
+  const child = spawn('npm', ['run', npmScript], {
     cwd: fullDir,
     shell: true,
     env: { ...process.env, FORCE_COLOR: '1' },

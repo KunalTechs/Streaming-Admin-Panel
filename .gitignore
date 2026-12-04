@@ -1,4 +1,5 @@
 .env
 dist/
+dist-admin/
 node_modules/
 *.log
