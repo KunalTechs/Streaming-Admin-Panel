@@ -5,6 +5,19 @@ export interface ResumeProgressResponse {
   seconds: number;
 }
 
+export interface ContinueWatchingItem {
+  videoId: string;
+  progressSeconds: number;
+  durationSeconds: number;
+  progressPercent: number;
+  updatedAt: string;
+}
+
+export interface ContinueWatchingResponse {
+  success: boolean;
+  items: ContinueWatchingItem[];
+}
+
 export interface WatchlistResponse {
   success: boolean;
   source?: 'redis' | 'mysql';
@@ -47,6 +60,43 @@ export interface VideoReactionsResponse {
   counts: Record<string, number>;
   userReaction: ReactionEmojiKey | null;
   total: number;
+}
+
+export interface VideoReactionSummary {
+  total: number;
+  positiveCount: number;
+  negativeCount: number;
+  topEmoji: string | null;
+  matchPercent: number | null;
+}
+
+export interface ReactionSummariesResponse {
+  success: boolean;
+  summaries: Record<string, VideoReactionSummary>;
+}
+
+export interface EngagementAnalyticsResponse {
+  success: boolean;
+  watchlist: {
+    totalSaves: number;
+    uniqueProfiles: number;
+    topWatchlisted: {
+      videoId: string;
+      title: string;
+      saves: number;
+    }[];
+  };
+  progress: {
+    activeProgressRecords: number;
+    uniqueWatchers: number;
+  };
+  reactions: {
+    totalReactions: number;
+    positiveReactions: number;
+    negativeReactions: number;
+    overallMatchPercent: number | null;
+    emojiBreakdown: Record<string, number>;
+  };
 }
 
 export interface DeepHealthResponse {

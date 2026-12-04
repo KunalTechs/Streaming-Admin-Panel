@@ -1,5 +1,5 @@
 import { apiClient } from './api.client';
-import { AdminUser, LoginResponse, RegisterPayload, AdminListResponse } from '../types/auth.types';
+import { AdminUser, AuditLogsResponse, LoginResponse, RegisterPayload, AdminListResponse } from '../types/auth.types';
 
 export const authService = {
   login: async (email: string, password: string): Promise<LoginResponse> => {
@@ -27,7 +27,14 @@ export const authService = {
   },
 
   updateAdminRole: async (id: string, role: string): Promise<{ success: boolean; message: string }> => {
-    const response = await apiClient.put(`/auth/update-role/${id}`, { role });
+    const response = await apiClient.patch(`/auth/update-role/${id}`, { role });
+    return response.data;
+  },
+
+  getAuditLogs: async (limit = 50): Promise<AuditLogsResponse> => {
+    const response = await apiClient.get<AuditLogsResponse>('/auth/audit-logs', {
+      params: { limit },
+    });
     return response.data;
   },
 

@@ -14,5 +14,10 @@ export const searchService = {
       params: { q }
     });
     return response.data;
+  },
+
+  syncIndex: async (): Promise<{ success: boolean; message?: string; indexedCount?: number }> => {
+    const response = await apiClient.post('/search/sync');
+    return response.data;
   }
 };

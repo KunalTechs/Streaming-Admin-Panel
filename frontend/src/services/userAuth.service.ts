@@ -1,5 +1,5 @@
 import { apiClient } from './api.client';
-import { UserAuthResponse, UserProfile } from '../types/userAuth.types';
+import { AdminConsumerOverview, UserAuthResponse, UserProfile } from '../types/userAuth.types';
 
 export const userAuthService = {
   async register(email: string, password: string): Promise<UserAuthResponse> {
@@ -56,5 +56,10 @@ export const userAuthService = {
     await apiClient.post('/user-auth/logout-all');
     localStorage.removeItem('user_token');
     localStorage.removeItem('user_refresh_token');
+  },
+
+  async getAdminConsumerOverview(): Promise<AdminConsumerOverview> {
+    const res = await apiClient.get<AdminConsumerOverview>('/user-auth/admin/overview');
+    return res.data;
   }
 };

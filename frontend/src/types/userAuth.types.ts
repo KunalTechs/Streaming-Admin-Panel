@@ -39,3 +39,32 @@ export interface PlaybackSessionResponse {
   activeCount?: number;
   maxAllowed?: number;
 }
+
+export interface AdminConsumerOverview {
+  success: boolean;
+  totalUsers: number;
+  totalProfiles: number;
+  kidsProfiles: number;
+  activeDeviceTokens: number;
+  recentUsers: {
+    id: string;
+    email: string;
+    profileCount: number;
+    createdAt: string;
+  }[];
+}
+
+export interface AdminActiveSessionItem {
+  userId: string;
+  sessionId: string;
+  videoId: string;
+  lastHeartbeatAt: number;
+  ttlSeconds: number;
+}
+
+export interface AdminActiveSessionsResponse {
+  success: boolean;
+  totalActiveStreams: number;
+  maxConcurrentPerAccount: number;
+  sessions: AdminActiveSessionItem[];
+}

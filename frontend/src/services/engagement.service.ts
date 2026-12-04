@@ -1,6 +1,9 @@
 import { apiClient } from './api.client';
 import {
+  ContinueWatchingResponse,
+  EngagementAnalyticsResponse,
   ReactionEmojiKey,
+  ReactionSummariesResponse,
   ResumeProgressResponse,
   VideoReactionsResponse,
   WatchlistResponse,
@@ -9,8 +12,23 @@ import { DeepHealthResponse } from '../types/health.types';
 import { Video } from '../types/video.types';
 
 export const engagementService = {
-  trackProgress: async (userId: string, videoId: string, seconds: number): Promise<{ success: boolean }> => {
-    const response = await apiClient.post('/engagement/progress', { userId, videoId, seconds });
+  trackProgress: async (
+    userId: string,
+    videoId: string,
+    seconds: number,
+    durationSeconds?: number
+  ): Promise<{ success: boolean }> => {
+    const response = await apiClient.post('/engagement/progress', {
+      userId,
+      videoId,
+      seconds,
+      ...(durationSeconds && durationSeconds > 0 ? { durationSeconds: Math.round(durationSeconds) } : {}),
+    });
+    return response.data;
+  },
+
+  getContinueWatching: async (userId: string): Promise<ContinueWatchingResponse> => {
+    const response = await apiClient.get<ContinueWatchingResponse>(`/engagement/continue-watching/${userId}`);
     return response.data;
   },
 
@@ -43,6 +61,16 @@ export const engagementService = {
 
   removeFromWatchlist: async (profileId: string, videoId: string): Promise<WatchlistResponse> => {
     const response = await apiClient.delete<WatchlistResponse>(`/engagement/watchlist/${profileId}/${videoId}`);
+    return response.data;
+  },
+
+  getReactionSummaries: async (): Promise<ReactionSummariesResponse> => {
+    const response = await apiClient.get<ReactionSummariesResponse>('/engagement/reactions/summary');
+    return response.data;
+  },
+
+  getAnalytics: async (): Promise<EngagementAnalyticsResponse> => {
+    const response = await apiClient.get<EngagementAnalyticsResponse>('/engagement/analytics');
     return response.data;
   },
 

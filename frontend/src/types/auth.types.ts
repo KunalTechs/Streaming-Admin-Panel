@@ -38,3 +38,19 @@ export interface AuthState {
   logout: () => void;
 }
 
+export interface AuditLogEntry {
+  _id?: string;
+  type?: string;
+  action?: string;
+  actor?: string;
+  target?: string;
+  details?: string | Record<string, any>;
+  timestamp: string;
+}
+
+export interface AuditLogsResponse {
+  success: boolean;
+  count: number;
+  logs: AuditLogEntry[];
+}
+

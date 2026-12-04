@@ -1,5 +1,5 @@
 import { apiClient } from './api.client';
-import { PlaybackSessionResponse } from '../types/userAuth.types';
+import { AdminActiveSessionsResponse, PlaybackSessionResponse } from '../types/userAuth.types';
 
 export const sessionService = {
   async startSession(videoId: string): Promise<PlaybackSessionResponse> {
@@ -30,5 +30,15 @@ export const sessionService = {
     } catch (err: any) {
       return { success: false, error: 'End session failed' };
     }
+  },
+
+  async getActiveSessionsAdmin(): Promise<AdminActiveSessionsResponse> {
+    const res = await apiClient.get<AdminActiveSessionsResponse>('/sessions/admin/active');
+    return res.data;
+  },
+
+  async terminateSessionAdmin(userId: string, sessionId: string): Promise<{ success: boolean; message?: string }> {
+    const res = await apiClient.delete(`/sessions/admin/${encodeURIComponent(userId)}/${encodeURIComponent(sessionId)}`);
+    return res.data;
   }
 };

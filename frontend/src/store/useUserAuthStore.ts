@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { UserAuthState, ConsumerUser, UserProfile } from '../types/userAuth.types';
 
-const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
+const DEFAULT_AVATAR = '/avatars/avatar-1.svg';
 
 export function normalizeProfile(p: any): UserProfile {
   if (!p) return p;
