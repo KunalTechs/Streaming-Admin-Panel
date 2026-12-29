@@ -1,7 +1,7 @@
 worker_processes auto;
 
 events {
-    worker_connections 1024;
+    worker_connections 4096;
 }
 
 http {
@@ -11,8 +11,8 @@ http {
     # Define Proxy Cache Path in SSD/Memory
     proxy_cache_path /var/cache/nginx/hls levels=1:2 keys_zone=hls_cache:100m max_size=10g inactive=24h use_temp_path=off;
 
-    # NGINX Edge Layer Rate Limiting Zone for HLS Media Chunks (30 reqs/s with 50 burst)
-    limit_req_zone $binary_remote_addr zone=hls_chunk_limit:10m rate=30r/s;
+    # NGINX Edge Layer Rate Limiting Zone for HLS Media Chunks
+    limit_req_zone $binary_remote_addr zone=hls_chunk_limit:10m rate=300r/s;
 
     # DNS Resolver for dynamic host resolution
     resolver 127.0.0.11 8.8.8.8 valid=30s ipv6=off;
@@ -28,33 +28,43 @@ http {
         # Cache .m3u8 Playlists for 5 seconds (updates dynamically as encoding finishes)
         location ~* \.m3u8$ {
             proxy_pass ${STORAGE_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_cache hls_cache;
+            proxy_cache_lock on;
+            proxy_cache_lock_timeout 5s;
             proxy_cache_valid 200 5s;
             proxy_cache_use_stale updating error timeout;
             add_header X-Cache-Status $upstream_cache_status;
+            add_header Access-Control-Allow-Origin * always;
         }
 
-        # Cache .ts Media Chunks for 1 Year (Immutable media data + Secure Link Token Validation + Rate Burst)
-        location ~* \.ts$ {
-            # Edge Burst Rate Limit (allow bursts up to 50 segments without delay)
-            limit_req zone=hls_chunk_limit burst=50 nodelay;
+        # Cache .ts Media Chunks, VTT thumbnails/subtitles & sprites for 1 Year
+        location ~* \.(ts|vtt|jpg|jpeg|png)$ {
+            limit_req zone=hls_chunk_limit burst=500 nodelay;
 
-            # Secure Link Token Validation (prevents hotlinking/scraping)
+            # Validate Secure Link Token when supplied (?st=...&expires=...)
             secure_link $arg_st,$arg_expires;
             secure_link_md5 "$arg_expires$uri secret_signing_key";
+            set $sig_check "${arg_st}:${secure_link}";
 
-            if ($secure_link = "") {
-                return 403; # Forbidden: invalid token
-            }
             if ($secure_link = "0") {
                 return 410; # Gone: token expired
             }
+            if ($sig_check ~ "^[^:]+:$") {
+                return 403; # Forbidden: invalid signed token
+            }
 
             proxy_pass ${STORAGE_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_cache hls_cache;
+            proxy_cache_lock on;
+            proxy_cache_lock_timeout 10s;
             proxy_cache_valid 200 365d;
             add_header Cache-Control "public, max-age=31536000, immutable";
             add_header X-Cache-Status $upstream_cache_status;
+            add_header Access-Control-Allow-Origin * always;
             proxy_cache_use_stale error timeout updating;
         }
 
