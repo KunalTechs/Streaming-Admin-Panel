@@ -4,6 +4,7 @@ import {
   EngagementAnalyticsResponse,
   ReactionEmojiKey,
   ReactionSummariesResponse,
+  RecommendationFeedResponse,
   ResumeProgressResponse,
   VideoReactionsResponse,
   WatchlistResponse,
@@ -69,8 +70,10 @@ export const engagementService = {
     return response.data;
   },
 
-  getAnalytics: async (): Promise<EngagementAnalyticsResponse> => {
-    const response = await apiClient.get<EngagementAnalyticsResponse>('/engagement/analytics');
+  getAnalytics: async (days: 7 | 30 = 7): Promise<EngagementAnalyticsResponse> => {
+    const response = await apiClient.get<EngagementAnalyticsResponse>('/engagement/analytics', {
+      params: { days },
+    });
     return response.data;
   },
 
@@ -91,6 +94,22 @@ export const engagementService = {
       profileId,
       emojiKey,
     });
+    return response.data;
+  },
+
+  getRecommendedFeed: async (profileId: string, limit = 15): Promise<RecommendationFeedResponse> => {
+    const response = await apiClient.get<RecommendationFeedResponse>(
+      `/engagement/recommendations/${encodeURIComponent(profileId)}`,
+      { params: { limit } }
+    );
+    return response.data;
+  },
+
+  getRelatedRecommendations: async (videoId: string, limit = 12): Promise<{ success: boolean; items: Video[] }> => {
+    const response = await apiClient.get<{ success: boolean; items: Video[] }>(
+      `/engagement/recommendations/related/${encodeURIComponent(videoId)}`,
+      { params: { limit } }
+    );
     return response.data;
   },
 };

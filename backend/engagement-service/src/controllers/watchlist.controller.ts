@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { RowDataPacket, ResultSetHeader } from "mysql2";
 import { dbPool } from "../config/db.js";
 import { redis } from "../config/redis.js";
+import { recordAffinitySignal } from "./recommendation.controller.js";
 
 export interface WatchlistVideoPayload {
     id?: string;
@@ -153,6 +154,7 @@ export const toggleWatchlist = async (
                 ]
             );
             inWatchlist = true;
+            recordAffinitySignal(profileId, videoId, 2, { tags: video?.tags }).catch(() => {});
         }
 
         const items = await fetchWatchlistFromDB(profileId);

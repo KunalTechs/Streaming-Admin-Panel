@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { RowDataPacket, ResultSetHeader } from "mysql2";
 import { dbPool } from "../config/db.js";
 import { redis } from "../config/redis.js";
+import { recordAffinitySignal } from "./recommendation.controller.js";
 
 export const ALLOWED_REACTION_EMOJIS = [
     "fire",
@@ -29,6 +30,8 @@ interface AllReactionSummaryRow extends RowDataPacket {
 
 const POSITIVE_EMOJIS = new Set(["fire", "heart", "mindblown", "laugh", "clap"]);
 const NEGATIVE_EMOJIS = new Set(["sad", "meh", "thumbsdown"]);
+const ALL_REACTION_SUMMARIES_CACHE_KEY = "engagement:reactions:summaries:v1";
+const ALL_REACTION_SUMMARIES_TTL_SEC = 30;
 
 interface UserReactionRow extends RowDataPacket {
     emoji_key: string;
@@ -119,6 +122,11 @@ export const getVideoReactions = async (req: Request, res: Response): Promise<Re
 
 export const getAllReactionSummaries = async (_req: Request, res: Response): Promise<Response | void> => {
     try {
+        const cached = await redis.get(ALL_REACTION_SUMMARIES_CACHE_KEY).catch(() => null);
+        if (cached) {
+            return res.status(200).json({ success: true, summaries: JSON.parse(cached) });
+        }
+
         const [rows] = await dbPool.query<AllReactionSummaryRow[]>(
             `SELECT video_id, emoji_key, COUNT(*) AS count
              FROM video_reactions
@@ -181,6 +189,10 @@ export const getAllReactionSummaries = async (_req: Request, res: Response): Pro
             };
         }
 
+        await redis
+            .set(ALL_REACTION_SUMMARIES_CACHE_KEY, JSON.stringify(summaries), "EX", ALL_REACTION_SUMMARIES_TTL_SEC)
+            .catch(() => {});
+
         return res.status(200).json({ success: true, summaries });
     } catch (error) {
         console.error("Get Reaction Summaries Error:", error);
@@ -229,8 +241,19 @@ export const toggleVideoReaction = async (
             );
         }
 
-        await redis.del(getReactionCountsCacheKey(videoId)).catch(() => {});
+        await redis
+            .del(getReactionCountsCacheKey(videoId), ALL_REACTION_SUMMARIES_CACHE_KEY)
+            .catch(() => {});
         const counts = await fetchReactionCounts(videoId);
+
+        if (nextReaction) {
+            const weight = POSITIVE_EMOJIS.has(nextReaction)
+                ? 3
+                : NEGATIVE_EMOJIS.has(nextReaction)
+                ? -2
+                : 1;
+            recordAffinitySignal(profileId, videoId, weight).catch(() => {});
+        }
 
         return res.status(200).json({
             success: true,

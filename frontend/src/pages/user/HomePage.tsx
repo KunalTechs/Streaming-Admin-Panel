@@ -61,6 +61,11 @@ export const HomePage: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
   const [reactionSummaries, setReactionSummaries] = useState<Record<string, VideoReactionSummary>>({});
+  const [recommendedVideos, setRecommendedVideos] = useState<Video[]>([]);
+  const [recommendationMeta, setRecommendationMeta] = useState<{
+    mode: 'personalized' | 'cold_start';
+    topInterests: string[];
+  }>({ mode: 'cold_start', topInterests: [] });
   const [merchHeroSlides, setMerchHeroSlides] = useState<Video[]>([]);
   const [editorialCollections, setEditorialCollections] = useState<PublicEditorialCollection[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
@@ -83,13 +88,29 @@ export const HomePage: React.FC = () => {
       : 'home');
 
   useEffect(() => {
+    let cancelled = false;
     fetchWatchlist(viewerProfileId);
     engagementService
       .getContinueWatching(viewerProfileId)
       .then((res) => {
-        if (res?.success) setContinueWatching(res.items || []);
+        if (!cancelled && res?.success) setContinueWatching(res.items || []);
       })
       .catch(() => {});
+    engagementService
+      .getRecommendedFeed(viewerProfileId, 15)
+      .then((res) => {
+        if (!cancelled && res?.success) {
+          setRecommendedVideos(res.items || []);
+          setRecommendationMeta({
+            mode: res.mode,
+            topInterests: res.topInterests || [],
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [viewerProfileId, fetchWatchlist]);
 
   useEffect(() => {
@@ -154,6 +175,12 @@ export const HomePage: React.FC = () => {
     () => videos.filter(isAllowedForProfile),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [videos, isKidsProfile]
+  );
+
+  const filteredRecommendedVideos = useMemo(
+    () => recommendedVideos.filter(isAllowedForProfile),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recommendedVideos, isKidsProfile]
   );
 
   // Convert grouped Web Series containers into flagship Series Cards pointing to Episode 1
@@ -801,6 +828,25 @@ export const HomePage: React.FC = () => {
             <HotstarTop10Row
               title="Top 10 on Velorix"
               videos={top10Home}
+              reactionSummaries={reactionSummaries}
+            />
+          )}
+
+          {/* Personalized 2-Stage Affinity Recommendations */}
+          {filteredRecommendedVideos.length > 0 && (
+            <HotstarRow
+              title={
+                recommendationMeta.mode === 'personalized'
+                  ? 'Recommended For You'
+                  : 'Trending Picks For You'
+              }
+              subtitle={
+                recommendationMeta.topInterests.length > 0
+                  ? `Tailored from your affinity for ${recommendationMeta.topInterests.slice(0, 3).join(', ')}`
+                  : '2-stage relevance + recency ranked catalog'
+              }
+              videos={filteredRecommendedVideos}
+              badge={recommendationMeta.mode === 'personalized' ? 'FOR YOU' : 'TRENDING'}
               reactionSummaries={reactionSummaries}
             />
           )}
