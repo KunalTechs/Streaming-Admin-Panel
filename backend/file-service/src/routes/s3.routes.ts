@@ -6,7 +6,10 @@ import {
     getMultipartPresignedUrl,
     completeMultipartUpload,
     abortMultipartUpload,
-    generateSignedHlsUrl
+    generateSignedHlsUrl,
+    listBucketObjects,
+    deleteObjectsBulk,
+    getSubtitleObject
 } from "../controllers/s3.controller.js";
 import { isAdmin, verifyToken } from "../middleware/fileservice.authmiddleware.js";
 
@@ -20,7 +23,10 @@ router.post("/multipart/presigned-url", verifyToken, isAdmin, getMultipartPresig
 router.post("/multipart/complete", verifyToken, isAdmin, completeMultipartUpload);
 router.post("/multipart/abort", verifyToken, isAdmin, abortMultipartUpload);
 router.post("/signed-url", verifyToken, generateSignedHlsUrl);
+router.get("/subtitle", getSubtitleObject);
 
+router.get("/list", verifyToken, isAdmin, listBucketObjects);
+router.delete("/objects", verifyToken, isAdmin, deleteObjectsBulk);
 router.delete("/delete-files", verifyToken, isAdmin, handleDeleteFiles);
 
 export default router;

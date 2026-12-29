@@ -1,8 +1,56 @@
 import { esClient } from "../config/elasticsearch.js";
 import { VIDEO_INDEX, CATEGORY_INDEX } from "../constants/indexNames.js";
 
+const buildEsLiveVisibilityFilter = (nowIso = new Date().toISOString()) => ({
+  bool: {
+    must: [
+      {
+        bool: {
+          should: [
+            { term: { publishStatus: "PUBLISHED" } },
+            { bool: { must_not: [{ exists: { field: "publishStatus" } }] } },
+            {
+              bool: {
+                must: [{ term: { publishStatus: "SCHEDULED" } }],
+                should: [
+                  { bool: { must_not: [{ exists: { field: "publishAt" } }] } },
+                  { range: { publishAt: { lte: nowIso } } },
+                ],
+                minimum_should_match: 1,
+              },
+            },
+          ],
+          minimum_should_match: 1,
+        },
+      },
+      {
+        bool: {
+          should: [
+            { bool: { must_not: [{ exists: { field: "expireAt" } }] } },
+            { range: { expireAt: { gt: nowIso } } },
+          ],
+          minimum_should_match: 1,
+        },
+      },
+    ],
+  },
+});
+
 export const executeSearch = async (searchTerm: string, filters: { category?: string } = {}): Promise<any[]> => {
   try {
+    const filterClauses: any[] = [buildEsLiveVisibilityFilter()];
+    if (filters.category) {
+      filterClauses.push({
+        bool: {
+          should: [
+            { term: { category: filters.category } },
+            { match: { categoryName: filters.category } },
+          ],
+          minimum_should_match: 1,
+        },
+      });
+    }
+
     const result = await esClient.search({
       index: VIDEO_INDEX,
       query: {
@@ -33,19 +81,7 @@ export const executeSearch = async (searchTerm: string, filters: { category?: st
             },
           ],
           minimum_should_match: 1,
-          filter: filters.category
-            ? [
-                {
-                  bool: {
-                    should: [
-                      { term: { category: filters.category } },
-                      { match: { categoryName: filters.category } },
-                    ],
-                    minimum_should_match: 1,
-                  },
-                },
-              ]
-            : [],
+          filter: filterClauses,
         },
       },
       highlight: {
@@ -80,6 +116,8 @@ export const getSuggestions = async (prefix: string): Promise<string[]> => {
               { match_phrase_prefix: { title: prefix } },
               { match_phrase_prefix: { categoryName: prefix } },
             ],
+            minimum_should_match: 1,
+            filter: [buildEsLiveVisibilityFilter()],
           },
         },
         size: 5,

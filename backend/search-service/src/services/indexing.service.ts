@@ -11,6 +11,9 @@ export interface VideoIndexData {
     categoryName?: string;
     views?: number;
     status?: string;
+    publishStatus?: string;
+    publishAt?: Date | string | null;
+    expireAt?: Date | string | null;
     createdAt?: Date | string;
 }
 
@@ -53,6 +56,9 @@ export const indexVideo = async (videoData: VideoIndexData): Promise<void> => {
                 categoryName: categoryName || null,
                 views: videoData.views || 0,
                 status: videoData.status || "READY",
+                publishStatus: videoData.publishStatus || "PUBLISHED",
+                publishAt: videoData.publishAt || null,
+                expireAt: videoData.expireAt || null,
                 createdAt: videoData.createdAt || new Date(),
             }
         });
@@ -157,7 +163,7 @@ export const syncDatabaseToElasticsearch = async (): Promise<{ videosSynced: num
 
         // Sync videos
         try {
-            const vidRes = await fetch(`${videoServiceUrl}/?limit=500`);
+            const vidRes = await fetch(`${videoServiceUrl}/?limit=500&publishedOnly=true`);
             if (vidRes.ok) {
                 const vidData: any = await vidRes.json();
                 const videos = vidData.videos || [];
@@ -173,6 +179,9 @@ export const syncDatabaseToElasticsearch = async (): Promise<{ videosSynced: num
                         categoryName: categoryName,
                         views: vid.views,
                         status: vid.status || "READY",
+                        publishStatus: vid.publishStatus || "PUBLISHED",
+                        publishAt: vid.publishAt || null,
+                        expireAt: vid.expireAt || null,
                         createdAt: vid.createdAt,
                     });
                     videosSynced++;

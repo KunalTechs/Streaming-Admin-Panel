@@ -75,5 +75,22 @@ export const uploadService = {
     });
     const etag = response.headers['etag'] || response.headers['ETag'] || '';
     return etag.replace(/"/g, '');
-  }
+  },
+
+  listBucketObjects: async (prefix?: string): Promise<{
+    success: boolean;
+    objects: { key: string; size: number; lastModified: string | null }[];
+    totalBytes: number;
+    isTruncated?: boolean;
+  }> => {
+    const response = await apiClient.get('/files/list', {
+      params: prefix ? { prefix } : undefined,
+    });
+    return response.data;
+  },
+
+  deleteBucketObjects: async (keys: string[]): Promise<{ success: boolean; deletedCount: number }> => {
+    const response = await apiClient.delete('/files/objects', { data: { keys } });
+    return response.data;
+  },
 };

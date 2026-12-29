@@ -30,6 +30,9 @@ export const checkConnection = async (): Promise<void> => {
               type: "text",
               fields: { keyword: { type: "keyword", ignore_above: 256 } },
             },
+            publishStatus: { type: "keyword" },
+            publishAt: { type: "date" },
+            expireAt: { type: "date" },
             status: { type: "keyword" },
             duration: { type: "integer" },
           },
@@ -45,6 +48,9 @@ export const checkConnection = async (): Promise<void> => {
               type: "text",
               fields: { keyword: { type: "keyword", ignore_above: 256 } },
             },
+            publishStatus: { type: "keyword" },
+            publishAt: { type: "date" },
+            expireAt: { type: "date" },
           },
         });
       } catch (mapErr) {}

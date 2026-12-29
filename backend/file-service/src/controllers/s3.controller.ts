@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { 
     DeleteObjectCommand, 
     DeleteObjectsCommand, 
+    GetObjectCommand,
     ListObjectsV2Command, 
     PutObjectCommand,
     CreateMultipartUploadCommand,
@@ -26,7 +27,9 @@ export const generatePresignedUrl = async (req: Request, res: Response): Promise
         }
 
         if (!folder) {
-            folder = fileName.match(/\.(jpg|jpeg|png|webp|gif)$/i) ? "thumbnails" : "raw-videos";
+            if (fileName.match(/\.(jpg|jpeg|png|webp|gif)$/i)) folder = "thumbnails";
+            else if (fileName.match(/\.(vtt|srt)$/i)) folder = "subtitles";
+            else folder = "raw-videos";
         }
 
         if (!fileType) {
@@ -73,7 +76,9 @@ export const initiateMultipartUpload = async (req: Request, res: Response): Prom
         }
 
         if (!folder) {
-            folder = fileName.match(/\.(jpg|jpeg|png|webp|gif)$/i) ? "thumbnails" : "raw-videos";
+            if (fileName.match(/\.(jpg|jpeg|png|webp|gif)$/i)) folder = "thumbnails";
+            else if (fileName.match(/\.(vtt|srt)$/i)) folder = "subtitles";
+            else folder = "raw-videos";
         }
 
         if (!fileType) {
@@ -200,6 +205,80 @@ export const generateSignedHlsUrl = async (req: Request, res: Response): Promise
     } catch (err) {
         console.error("Generate Signed HLS URL Error:", err);
         return res.status(500).json({ error: "Failed to generate signed HLS URL" });
+    }
+};
+
+export const listBucketObjects = async (req: Request, res: Response): Promise<Response | void> => {
+    try {
+        const prefix = String(req.query.prefix || "").trim();
+        const maxKeys = Math.min(500, Math.max(1, parseInt(String(req.query.maxKeys || "250"), 10) || 250));
+        const command = new ListObjectsV2Command({
+            Bucket: process.env.AWS_S3_BUCKET || "videos",
+            ...(prefix ? { Prefix: prefix } : {}),
+            MaxKeys: maxKeys,
+        });
+        const response = await s3Client.send(command);
+        const objects = (response.Contents || []).map((obj) => ({
+            key: obj.Key || "",
+            size: obj.Size || 0,
+            lastModified: obj.LastModified ? obj.LastModified.toISOString() : null,
+        }));
+        const totalBytes = objects.reduce((acc, o) => acc + o.size, 0);
+        return res.status(200).json({ success: true, objects, totalBytes, isTruncated: Boolean(response.IsTruncated) });
+    } catch (error) {
+        console.error("S3 List Objects Error:", error);
+        return res.status(500).json({ error: "Failed to list S3 storage objects" });
+    }
+};
+
+export const deleteObjectsBulk = async (req: Request, res: Response): Promise<Response | void> => {
+    try {
+        const rawKeys = Array.isArray(req.body?.keys) ? req.body.keys : [];
+        const keys = rawKeys.map((k: any) => String(k).trim()).filter(Boolean);
+        if (keys.length === 0) {
+            return res.status(400).json({ error: "keys array is required" });
+        }
+
+        await s3Client.send(new DeleteObjectsCommand({
+            Bucket: process.env.AWS_S3_BUCKET || "videos",
+            Delete: { Objects: keys.map((Key: string) => ({ Key })) },
+        }));
+
+        return res.status(200).json({ success: true, deletedCount: keys.length });
+    } catch (error) {
+        console.error("S3 Bulk Delete Error:", error);
+        return res.status(500).json({ error: "Failed to delete storage objects" });
+    }
+};
+
+export const getSubtitleObject = async (req: Request, res: Response): Promise<Response | void> => {
+    try {
+        const key = String(req.query.key || "").trim().replace(/^\/+/, "");
+        if (!key || !key.startsWith("subtitles/") || key.includes("..")) {
+            return res.status(400).json({ error: "Valid subtitles/ key is required" });
+        }
+
+        const command = new GetObjectCommand({
+            Bucket: process.env.AWS_S3_BUCKET || "videos",
+            Key: key,
+        });
+        const response = await s3Client.send(command);
+        const bodyText = (await response.Body?.transformToString("utf-8")) || "";
+
+        let vttText = bodyText;
+        if (key.toLowerCase().endsWith(".srt") || !bodyText.trimStart().startsWith("WEBVTT")) {
+            const converted = bodyText
+                .replace(/\r+/g, "")
+                .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+            vttText = `WEBVTT\n\n${converted}`;
+        }
+
+        res.setHeader("Content-Type", "text/vtt; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=300");
+        return res.status(200).send(vttText);
+    } catch (error) {
+        console.error("Get Subtitle Object Error:", error);
+        return res.status(404).json({ error: "Subtitle track not found" });
     }
 };
 

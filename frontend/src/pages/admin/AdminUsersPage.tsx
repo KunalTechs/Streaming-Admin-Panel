@@ -8,11 +8,16 @@ import {
   UserCheck,
   Users,
   History,
+  Search,
+  Ban,
+  CheckCircle2,
+  LogOut,
+  Baby,
 } from 'lucide-react';
 import { authService } from '../../services/auth.service';
 import { userAuthService } from '../../services/userAuth.service';
 import { AdminUser, AuditLogEntry } from '../../types/auth.types';
-import { AdminConsumerOverview } from '../../types/userAuth.types';
+import { AdminConsumerAccount, AdminConsumerOverview } from '../../types/userAuth.types';
 import { useAuthStore } from '../../store/useAuthStore';
 import { Button } from '../../components/common/Button';
 import { Input } from '../../components/common/Input';
@@ -22,6 +27,11 @@ export const AdminUsersPage: React.FC = () => {
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [consumerStats, setConsumerStats] = useState<AdminConsumerOverview | null>(null);
+  const [subscribers, setSubscribers] = useState<AdminConsumerAccount[]>([]);
+  const [subscriberSearch, setSubscriberSearch] = useState('');
+  const [subscriberStatusFilter, setSubscriberStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED'>('ALL');
+  const [subscriberFeedback, setSubscriberFeedback] = useState<string | null>(null);
+  const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
   const [, setLoading] = useState(true);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -39,12 +49,37 @@ export const AdminUsersPage: React.FC = () => {
   const [newAccountPassword, setNewAccountPassword] = useState('');
   const [passwordStatus, setPasswordStatus] = useState('');
 
+  const fetchSubscribers = async (
+    searchVal = subscriberSearch,
+    statusVal = subscriberStatusFilter
+  ) => {
+    try {
+      const subRes = await userAuthService.getAdminConsumerUsers({
+        search: searchVal,
+        status: statusVal,
+        limit: 50,
+      });
+      if (subRes?.success) {
+        setSubscribers(subRes.users || []);
+      }
+    } catch (err) {
+      console.error('Failed to load consumer subscribers', err);
+    }
+  };
+
   const fetchAllIdentityData = async () => {
     try {
       setLoading(true);
-      const [admRes, consumerRes, auditRes] = await Promise.all([
+      const [admRes, consumerRes, subRes, auditRes] = await Promise.all([
         authService.getAllAdmins().catch(() => ({ data: [] })),
         userAuthService.getAdminConsumerOverview().catch(() => null),
+        userAuthService
+          .getAdminConsumerUsers({
+            search: subscriberSearch,
+            status: subscriberStatusFilter,
+            limit: 50,
+          })
+          .catch(() => null),
         currentUser?.role === 'superadmin'
           ? authService.getAuditLogs(40).catch(() => null)
           : Promise.resolve(null),
@@ -52,11 +87,49 @@ export const AdminUsersPage: React.FC = () => {
 
       setAdmins(admRes.data || []);
       if (consumerRes?.success) setConsumerStats(consumerRes);
+      if (subRes?.success) setSubscribers(subRes.users || []);
       if (auditRes?.success) setAuditLogs(auditRes.logs || []);
     } catch (err: any) {
       console.error('Failed to load identity data', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleToggleSuspendSubscriber = async (sub: AdminConsumerAccount) => {
+    const nextSuspended = !sub.isSuspended;
+    let reason: string | undefined;
+    if (nextSuspended) {
+      const entered = window.prompt(`Reason for suspending ${sub.email} (optional):`, 'Policy violation');
+      if (entered === null) return;
+      reason = entered.trim() || undefined;
+    }
+
+    try {
+      setModeratingUserId(sub.id);
+      const res = await userAuthService.updateConsumerStatus(sub.id, nextSuspended, reason);
+      setSubscriberFeedback(
+        `${sub.email}: ${res.message}${res.revokedTokens ? ` (${res.revokedTokens} device session(s) revoked)` : ''}`
+      );
+      await fetchAllIdentityData();
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Failed to update subscriber status');
+    } finally {
+      setModeratingUserId(null);
+    }
+  };
+
+  const handleForceLogoutSubscriber = async (sub: AdminConsumerAccount) => {
+    if (!window.confirm(`Revoke all active sessions & refresh tokens for ${sub.email}?`)) return;
+    try {
+      setModeratingUserId(sub.id);
+      const res = await userAuthService.forceLogoutConsumer(sub.id);
+      setSubscriberFeedback(`${sub.email}: revoked ${res.revokedCount} active session token(s).`);
+      await fetchAllIdentityData();
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Failed to force logout devices');
+    } finally {
+      setModeratingUserId(null);
     }
   };
 
@@ -175,22 +248,149 @@ export const AdminUsersPage: React.FC = () => {
             </div>
           </div>
 
-          {consumerStats.recentUsers.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {consumerStats.recentUsers.map((cu) => (
-                <div
-                  key={cu.id}
-                  className="p-3 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-1"
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={subscriberSearch}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSubscriberSearch(val);
+                    fetchSubscribers(val, subscriberStatusFilter);
+                  }}
+                  placeholder="Search subscriber email..."
+                  className="w-full glass-input rounded-xl pl-9 pr-3 py-2 text-xs"
+                />
+              </div>
+
+              {(['ALL', 'ACTIVE', 'SUSPENDED'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => {
+                    setSubscriberStatusFilter(st);
+                    fetchSubscribers(subscriberSearch, st);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                    subscriberStatusFilter === st
+                      ? 'bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white border-white/20'
+                      : 'bg-white/[0.04] text-slate-300 border-white/10 hover:text-white'
+                  }`}
                 >
-                  <p className="text-xs font-bold text-white truncate">{cu.email}</p>
-                  <p className="text-[11px] text-purple-300">
-                    {cu.profileCount} Profile{cu.profileCount === 1 ? '' : 's'}
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    Joined {new Date(cu.createdAt).toLocaleDateString()}
-                  </p>
-                </div>
+                  {st}
+                </button>
               ))}
+            </div>
+          </div>
+
+          {subscriberFeedback && (
+            <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-xs font-semibold text-emerald-300">
+              {subscriberFeedback}
+            </div>
+          )}
+
+          {subscribers.length === 0 ? (
+            <p className="text-xs text-slate-400 py-4 text-center">No subscriber accounts match the current filter.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-white/10">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-white/5 border-b border-white/10 text-slate-400 uppercase tracking-wider">
+                  <tr>
+                    <th className="p-3.5">Subscriber Email</th>
+                    <th className="p-3.5">Profiles (Adult / Kids)</th>
+                    <th className="p-3.5">Devices</th>
+                    <th className="p-3.5">Status</th>
+                    <th className="p-3.5 text-right">Moderation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {subscribers.map((sub) => (
+                    <tr key={sub.id} className="hover:bg-white/[0.03] transition">
+                      <td className="p-3.5">
+                        <p className="font-bold text-white">{sub.email}</p>
+                        <p className="text-[10px] text-slate-400">
+                          Joined {new Date(sub.createdAt).toLocaleDateString()}
+                        </p>
+                      </td>
+                      <td className="p-3.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {sub.profiles.length === 0 ? (
+                            <span className="text-slate-500">No profiles</span>
+                          ) : (
+                            sub.profiles.map((p) => (
+                              <span
+                                key={p._id}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                  p.isKids
+                                    ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                                    : 'bg-purple-500/15 border-purple-400/30 text-purple-200'
+                                }`}
+                              >
+                                {p.isKids && <Baby className="w-3 h-3" />}
+                                {p.name}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3.5 text-slate-300 font-semibold">
+                        {sub.activeDeviceCount} token{sub.activeDeviceCount === 1 ? '' : 's'}
+                      </td>
+                      <td className="p-3.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                            sub.isSuspended
+                              ? 'bg-rose-500/15 border-rose-400/40 text-rose-300'
+                              : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                          }`}
+                        >
+                          {sub.isSuspended ? 'SUSPENDED' : 'ACTIVE'}
+                        </span>
+                        {sub.isSuspended && sub.suspendedReason && (
+                          <p className="text-[10px] text-rose-300/80 mt-0.5 max-w-[180px] truncate">
+                            {sub.suspendedReason}
+                          </p>
+                        )}
+                      </td>
+                      <td className="p-3.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={moderatingUserId === sub.id || sub.activeDeviceCount === 0}
+                            onClick={() => handleForceLogoutSubscriber(sub)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 text-[11px] font-semibold text-amber-200 disabled:opacity-35 transition"
+                            title="Force Logout All Devices"
+                          >
+                            <LogOut className="w-3.5 h-3.5" /> Revoke
+                          </button>
+                          <button
+                            type="button"
+                            disabled={moderatingUserId === sub.id}
+                            onClick={() => handleToggleSuspendSubscriber(sub)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold disabled:opacity-35 transition ${
+                              sub.isSuspended
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-300'
+                                : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/35 text-rose-300'
+                            }`}
+                          >
+                            {sub.isSuspended ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Activate
+                              </>
+                            ) : (
+                              <>
+                                <Ban className="w-3.5 h-3.5" /> Suspend
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>

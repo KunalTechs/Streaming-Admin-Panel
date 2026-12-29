@@ -49,7 +49,63 @@ apiClient.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    // Check if error is 401 Unauthorized and not already retrying (consumer silent refresh only)
+    const errMsg = String(error.response?.data?.error || error.response?.data?.message || '').toLowerCase();
+    const isAdminTokenError =
+      isAdminPortal &&
+      !originalRequest._retry &&
+      !originalRequest.url?.includes('/auth/login') &&
+      !originalRequest.url?.includes('/auth/refresh-token') &&
+      (error.response?.status === 401 ||
+        (error.response?.status === 403 &&
+          (errMsg.includes('token') || errMsg.includes('expired') || errMsg.includes('unauthorized'))));
+
+    // Admin Studio Silent Token Refresh
+    if (isAdminTokenError) {
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          failedQueue.push({ resolve, reject });
+        })
+          .then((token) => {
+            if (token) {
+              originalRequest.headers['Authorization'] = `Bearer ${token}`;
+            }
+            return apiClient(originalRequest);
+          })
+          .catch((err) => Promise.reject(err));
+      }
+
+      originalRequest._retry = true;
+      isRefreshing = true;
+
+      try {
+        const refreshRes = await axios.post(
+          '/api/auth/refresh-token',
+          {},
+          { withCredentials: true }
+        );
+        const newAdminToken: string | undefined = refreshRes.data?.token;
+        if (newAdminToken) {
+          localStorage.setItem('token', newAdminToken);
+          apiClient.defaults.headers.common['Authorization'] = `Bearer ${newAdminToken}`;
+          originalRequest.headers['Authorization'] = `Bearer ${newAdminToken}`;
+        }
+
+        processQueue(null, newAdminToken || null);
+        return apiClient(originalRequest);
+      } catch (refreshErr) {
+        processQueue(refreshErr, null);
+        localStorage.removeItem('token');
+        localStorage.removeItem('admin_user');
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login';
+        }
+        return Promise.reject(refreshErr);
+      } finally {
+        isRefreshing = false;
+      }
+    }
+
+    // Consumer Portal Silent Token Refresh
     if (
       !isAdminPortal &&
       error.response?.status === 401 &&

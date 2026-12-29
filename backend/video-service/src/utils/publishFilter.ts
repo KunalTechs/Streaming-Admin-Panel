@@ -42,3 +42,24 @@ export const buildHeroVisibilityWhere = (now = new Date()) => ({
     },
   ],
 });
+
+export const isRecordLive = (
+  record: { publishStatus?: string | null; publishAt?: Date | string | null; expireAt?: Date | string | null },
+  now = new Date()
+): boolean => {
+  const status = normalizePublishStatus(record.publishStatus);
+  if (status === "DRAFT") return false;
+  if (status === "SCHEDULED" && record.publishAt) {
+    const pubDate = new Date(record.publishAt);
+    if (!Number.isNaN(pubDate.getTime()) && pubDate.getTime() > now.getTime()) {
+      return false;
+    }
+  }
+  if (record.expireAt) {
+    const expDate = new Date(record.expireAt);
+    if (!Number.isNaN(expDate.getTime()) && expDate.getTime() <= now.getTime()) {
+      return false;
+    }
+  }
+  return true;
+};
