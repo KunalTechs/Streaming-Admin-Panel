@@ -1,6 +1,6 @@
 import express from "express";
 import multer from "multer";
-import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey, getVideoById, incrementViewCount, retryTranscode } from "../controllers/videoController.js";
+import { deleteVideo, getVideos, updateVideo, uploadVideo, streamTranscodeProgress, getHlsDecryptionKey, getVideoById, incrementViewCount, retryTranscode, addVideoSubtitle, deleteVideoSubtitle } from "../controllers/videoController.js";
 import { getSeriesList, getSeriesById, createSeries, updateSeries, deleteSeries } from "../controllers/seriesController.js";
 import {
   getHomeMerchandising,
@@ -35,6 +35,10 @@ router.delete('/series/:id', verifyToken, isAdmin, deleteSeries);
 
 // for public & admin get video detail by ID
 router.get('/detail/:id', optionalVerifyToken, getVideoById);
+
+// Post-upload external subtitle management
+router.post('/:id/subtitles', verifyToken, isAdmin, addVideoSubtitle);
+router.delete('/:id/subtitles/:language', verifyToken, isAdmin, deleteVideoSubtitle);
 
 // Retry failed/pending transcode job
 router.post('/:id/retry-transcode', verifyToken, isAdmin, retryTranscode);

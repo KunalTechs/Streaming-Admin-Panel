@@ -1,5 +1,10 @@
 import { apiClient } from './api.client';
-import { AdminConsumerOverview, UserAuthResponse, UserProfile } from '../types/userAuth.types';
+import {
+  AdminConsumerOverview,
+  AdminConsumerUsersResponse,
+  UserAuthResponse,
+  UserProfile,
+} from '../types/userAuth.types';
 
 export const userAuthService = {
   async register(email: string, password: string): Promise<UserAuthResponse> {
@@ -35,8 +40,26 @@ export const userAuthService = {
     return res.data;
   },
 
-  async createProfile(name: string, avatar: string, isKids: boolean = false): Promise<{ success: boolean; profile?: UserProfile; profiles?: UserProfile[] }> {
-    const res = await apiClient.post('/user-auth/profile', { name, avatar, isKids });
+  async createProfile(
+    name: string,
+    avatar: string,
+    isKids: boolean = false,
+    pinCode?: string
+  ): Promise<{ success: boolean; profile?: UserProfile; profiles?: UserProfile[] }> {
+    const res = await apiClient.post('/user-auth/profile', {
+      name,
+      avatar,
+      isKids,
+      ...(pinCode ? { pinCode } : {}),
+    });
+    return res.data;
+  },
+
+  async verifyProfilePin(
+    profileId: string,
+    pin: string
+  ): Promise<{ success: boolean; verified: boolean; message?: string }> {
+    const res = await apiClient.post(`/user-auth/profiles/${profileId}/verify-pin`, { pin });
     return res.data;
   },
 
@@ -61,5 +84,29 @@ export const userAuthService = {
   async getAdminConsumerOverview(): Promise<AdminConsumerOverview> {
     const res = await apiClient.get<AdminConsumerOverview>('/user-auth/admin/overview');
     return res.data;
-  }
+  },
+
+  async getAdminConsumerUsers(params?: {
+    search?: string;
+    status?: 'ALL' | 'ACTIVE' | 'SUSPENDED';
+    page?: number;
+    limit?: number;
+  }): Promise<AdminConsumerUsersResponse> {
+    const res = await apiClient.get<AdminConsumerUsersResponse>('/user-auth/admin/users', { params });
+    return res.data;
+  },
+
+  async updateConsumerStatus(
+    userId: string,
+    isSuspended: boolean,
+    reason?: string
+  ): Promise<{ success: boolean; message: string; revokedTokens: number }> {
+    const res = await apiClient.patch(`/user-auth/admin/users/${userId}/status`, { isSuspended, reason });
+    return res.data;
+  },
+
+  async forceLogoutConsumer(userId: string): Promise<{ success: boolean; message: string; revokedCount: number }> {
+    const res = await apiClient.post(`/user-auth/admin/users/${userId}/logout-all`);
+    return res.data;
+  },
 };

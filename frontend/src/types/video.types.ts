@@ -8,6 +8,13 @@ export const MATURITY_RATING_OPTIONS = ['U', 'U/A 7+', 'U/A 13+', 'U/A 16+', 'A 
 
 export const KIDS_ALLOWED_RATINGS = new Set(['U', 'U/A 7+', 'U/A 13+']);
 
+export interface ExternalSubtitleTrack {
+  language: string;
+  label?: string;
+  fileKey: string;
+  url: string;
+}
+
 export interface VideoAuthor {
   username?: string;
   email?: string;
@@ -56,6 +63,9 @@ export interface Video {
   durationLabel?: string | null;
   releaseYear?: number | null;
   maturityRating?: string;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  creditsStartSec?: number | null;
 
   // Transcoder technical specs
   durationSeconds?: number | null;
@@ -63,6 +73,7 @@ export interface Video {
   fps?: number | null;
   audioLanguages?: string[] | null;
   subtitleLanguages?: string[] | null;
+  externalSubtitles?: ExternalSubtitleTrack[] | null;
   isEncrypted?: boolean;
 
   seriesId?: string | null;

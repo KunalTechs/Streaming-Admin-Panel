@@ -13,8 +13,11 @@ import {
   Plus,
   Star,
   Layers,
+  Subtitles,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { videoService } from '../../services/video.service';
+import { uploadService } from '../../services/upload.service';
 import { categoryService } from '../../services/category.service';
 import { ContentType, MATURITY_RATING_OPTIONS, PublishStatus, Series, Video } from '../../types/video.types';
 import { Category } from '../../types/category.types';
@@ -23,6 +26,7 @@ import { Badge } from '../../components/common/Badge';
 import { Input } from '../../components/common/Input';
 import { UploadModal } from '../../components/upload/UploadModal';
 import { SeriesModal } from '../../components/upload/SeriesModal';
+import { TranscodeProgress } from '../../components/upload/TranscodeProgress';
 import { useCategoryStore } from '../../store/useCategoryStore';
 
 type AdminCatalogTab = 'ALL' | 'MOVIE' | 'SERIES' | 'TRAILER' | 'MANAGE_SERIES';
@@ -67,6 +71,15 @@ export const VideoManagementPage: React.FC = () => {
   const [editSeriesId, setEditSeriesId] = useState('');
   const [editSeasonNumber, setEditSeasonNumber] = useState('');
   const [editEpisodeNumber, setEditEpisodeNumber] = useState('');
+  const [editIntroStartSec, setEditIntroStartSec] = useState('');
+  const [editIntroEndSec, setEditIntroEndSec] = useState('');
+  const [editCreditsStartSec, setEditCreditsStartSec] = useState('');
+  const [editThumbnailFile, setEditThumbnailFile] = useState<File | null>(null);
+  const [editBackdropFile, setEditBackdropFile] = useState<File | null>(null);
+  const [savingEditAssets, setSavingEditAssets] = useState(false);
+  const [subFile, setSubFile] = useState<File | null>(null);
+  const [subLanguage, setSubLanguage] = useState('English');
+  const [addingSub, setAddingSub] = useState(false);
 
   const { setCategories } = useCategoryStore();
 
@@ -146,12 +159,49 @@ export const VideoManagementPage: React.FC = () => {
     setEditSeriesId(vid.seriesId || '');
     setEditSeasonNumber(vid.seasonNumber ? String(vid.seasonNumber) : '');
     setEditEpisodeNumber(vid.episodeNumber ? String(vid.episodeNumber) : '');
+    setEditIntroStartSec(
+      vid.introStartSec !== undefined && vid.introStartSec !== null ? String(vid.introStartSec) : ''
+    );
+    setEditIntroEndSec(
+      vid.introEndSec !== undefined && vid.introEndSec !== null ? String(vid.introEndSec) : ''
+    );
+    setEditCreditsStartSec(
+      vid.creditsStartSec !== undefined && vid.creditsStartSec !== null ? String(vid.creditsStartSec) : ''
+    );
+    setEditThumbnailFile(null);
+    setEditBackdropFile(null);
+    setSubFile(null);
+    setSubLanguage('English');
   };
 
   const handleUpdateVideo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingVideo) return;
     try {
+      setSavingEditAssets(true);
+      let thumbnailKey: string | undefined;
+      let backdropKey: string | undefined;
+
+      if (editThumbnailFile) {
+        const upThumb = await uploadService.getPresignedUrl(
+          editThumbnailFile.name,
+          editThumbnailFile.type,
+          'thumbnails'
+        );
+        await uploadService.uploadFileDirectToUrl(upThumb.uploadUrl, editThumbnailFile);
+        thumbnailKey = upThumb.fileKey;
+      }
+
+      if (editBackdropFile) {
+        const upBackdrop = await uploadService.getPresignedUrl(
+          editBackdropFile.name,
+          editBackdropFile.type,
+          'thumbnails'
+        );
+        await uploadService.uploadFileDirectToUrl(upBackdrop.uploadUrl, editBackdropFile);
+        backdropKey = upBackdrop.fileKey;
+      }
+
       const tagArray = editTags.split(',').map((t) => t.trim()).filter(Boolean);
       await videoService.updateVideo(editingVideo.id, {
         title: editTitle,
@@ -172,11 +222,61 @@ export const VideoManagementPage: React.FC = () => {
           editContentType === 'SERIES' && editSeasonNumber ? parseInt(editSeasonNumber, 10) : null,
         episodeNumber:
           editContentType === 'SERIES' && editEpisodeNumber ? parseInt(editEpisodeNumber, 10) : null,
+        introStartSec:
+          editIntroStartSec.trim() !== '' ? Math.max(0, parseInt(editIntroStartSec, 10) || 0) : null,
+        introEndSec:
+          editIntroEndSec.trim() !== '' ? Math.max(0, parseInt(editIntroEndSec, 10) || 0) : null,
+        creditsStartSec:
+          editCreditsStartSec.trim() !== '' ? Math.max(0, parseInt(editCreditsStartSec, 10) || 0) : null,
+        ...(thumbnailKey ? { thumbnailKey } : {}),
+        ...(backdropKey ? { backdropKey } : {}),
       });
       setEditingVideo(null);
       fetchCatalog();
     } catch (err) {
       alert('Failed to update video');
+    } finally {
+      setSavingEditAssets(false);
+    }
+  };
+
+  const handleUploadPostSubtitle = async () => {
+    if (!editingVideo || !subFile || !subLanguage.trim()) return;
+    try {
+      setAddingSub(true);
+      const upSub = await uploadService.getPresignedUrl(
+        subFile.name,
+        subFile.type,
+        'subtitles'
+      );
+      await uploadService.uploadFileDirectToUrl(upSub.uploadUrl, subFile);
+      const res = await videoService.addSubtitle(editingVideo.id, {
+        fileKey: upSub.fileKey,
+        language: subLanguage.trim(),
+        label: subLanguage.trim(),
+      });
+      if (res?.video) {
+        setEditingVideo(res.video);
+      }
+      setSubFile(null);
+      fetchCatalog();
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Failed to upload subtitle track');
+    } finally {
+      setAddingSub(false);
+    }
+  };
+
+  const handleDeletePostSubtitle = async (language: string) => {
+    if (!editingVideo) return;
+    try {
+      const res = await videoService.deleteSubtitle(editingVideo.id, language);
+      if (res?.video) {
+        setEditingVideo(res.video);
+      }
+      fetchCatalog();
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Failed to remove subtitle track');
     }
   };
 
@@ -502,7 +602,14 @@ export const VideoManagementPage: React.FC = () => {
                       </td>
 
                       <td className="p-4">
-                        <Badge status={vid.status || 'READY'} />
+                        <div className="space-y-2 min-w-[140px]">
+                          <Badge status={vid.status || 'READY'} />
+                          {(vid.status === 'PENDING' ||
+                            vid.status === 'PROCESSING' ||
+                            vid.status === 'TRANSCODING') && (
+                            <TranscodeProgress videoId={vid.id} onComplete={fetchCatalog} />
+                          )}
+                        </div>
                       </td>
 
                       <td className="p-4 text-xs text-slate-300">
@@ -688,6 +795,33 @@ export const VideoManagementPage: React.FC = () => {
                 onChange={(e) => setEditTags(e.target.value)}
               />
 
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  label="Intro Start (sec)"
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 5"
+                  value={editIntroStartSec}
+                  onChange={(e) => setEditIntroStartSec(e.target.value)}
+                />
+                <Input
+                  label="Intro End (sec)"
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 85"
+                  value={editIntroEndSec}
+                  onChange={(e) => setEditIntroEndSec(e.target.value)}
+                />
+                <Input
+                  label="Credits Start (sec)"
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 2400"
+                  value={editCreditsStartSec}
+                  onChange={(e) => setEditCreditsStartSec(e.target.value)}
+                />
+              </div>
+
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-white/[0.04] border border-white/10 cursor-pointer">
                 <input
                   type="checkbox"
@@ -757,11 +891,101 @@ export const VideoManagementPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Swap Poster & Backdrop Artwork */}
+              <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-white">
+                  <ImageIcon className="w-4 h-4 text-purple-300" />
+                  <span>Artwork Replacement (Optional)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Replace Poster Thumbnail
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => setEditThumbnailFile(e.target.files?.[0] || null)}
+                      className="block w-full text-[11px] text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[11px] file:font-semibold file:bg-purple-500/20 file:text-purple-200 hover:file:bg-purple-500/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Replace Hero Backdrop (16:9)
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => setEditBackdropFile(e.target.files?.[0] || null)}
+                      className="block w-full text-[11px] text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[11px] file:font-semibold file:bg-rose-500/20 file:text-rose-200 hover:file:bg-rose-500/30"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Post-Upload Subtitle Track Manager */}
+              <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white flex items-center gap-2">
+                    <Subtitles className="w-4 h-4 text-[#FDE7C8]" /> External Subtitles (.vtt / .srt)
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {Array.isArray(editingVideo.externalSubtitles) ? editingVideo.externalSubtitles.length : 0} attached
+                  </span>
+                </div>
+
+                {Array.isArray(editingVideo.externalSubtitles) && editingVideo.externalSubtitles.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {editingVideo.externalSubtitles.map((sub) => (
+                      <span
+                        key={sub.fileKey}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-400/30 text-[11px] font-semibold text-purple-200"
+                      >
+                        <span>{sub.label || sub.language}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePostSubtitle(sub.language)}
+                          className="text-rose-300 hover:text-rose-200"
+                          title="Remove subtitle"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                  <input
+                    type="text"
+                    placeholder="Language (e.g. English)"
+                    value={subLanguage}
+                    onChange={(e) => setSubLanguage(e.target.value)}
+                    className="px-3 py-1.5 bg-slate-950/70 border border-white/10 rounded-xl text-xs text-white"
+                  />
+                  <input
+                    type="file"
+                    accept=".vtt,.srt"
+                    onChange={(e) => setSubFile(e.target.files?.[0] || null)}
+                    className="block w-full text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[11px] file:font-semibold file:bg-white/10 file:text-white"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    isLoading={addingSub}
+                    disabled={!subFile || !subLanguage.trim()}
+                    onClick={handleUploadPostSubtitle}
+                  >
+                    + Attach Track
+                  </Button>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-3 pt-2">
                 <Button variant="glass" type="button" onClick={() => setEditingVideo(null)}>
                   Cancel
                 </Button>
-                <Button variant="primary" type="submit" icon={<Save className="w-4 h-4" />}>
+                <Button variant="primary" type="submit" isLoading={savingEditAssets} icon={<Save className="w-4 h-4" />}>
                   Save Changes
                 </Button>
               </div>

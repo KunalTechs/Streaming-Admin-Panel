@@ -3,6 +3,7 @@ export interface UserProfile {
   name: string;
   avatar: string;
   isKids: boolean;
+  hasPin?: boolean;
   languagePreference: string;
 }
 
@@ -52,6 +53,25 @@ export interface AdminConsumerOverview {
     profileCount: number;
     createdAt: string;
   }[];
+}
+
+export interface AdminConsumerAccount {
+  id: string;
+  email: string;
+  isSuspended: boolean;
+  suspendedAt?: string | null;
+  suspendedReason?: string | null;
+  createdAt: string;
+  activeDeviceCount: number;
+  profiles: UserProfile[];
+}
+
+export interface AdminConsumerUsersResponse {
+  success: boolean;
+  users: AdminConsumerAccount[];
+  total: number;
+  page: number;
+  pages: number;
 }
 
 export interface AdminActiveSessionItem {

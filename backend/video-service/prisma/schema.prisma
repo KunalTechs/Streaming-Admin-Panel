@@ -61,6 +61,9 @@ model Video {
   releaseYear    Int?
   maturityRating String  @default("U/A 13+")
   backdropUrl    String?
+  introStartSec  Int?
+  introEndSec    Int?
+  creditsStartSec Int?
 
   // Technical telemetry auto-populated by transcoder
   durationSeconds   Int?
@@ -68,6 +71,7 @@ model Video {
   fps               Int?
   audioLanguages    Json?
   subtitleLanguages Json?
+  externalSubtitles Json?   @default("[]")
   isEncrypted       Boolean @default(false)
 
   // Series & Episode hierarchy (for Web Series / TV Shows)

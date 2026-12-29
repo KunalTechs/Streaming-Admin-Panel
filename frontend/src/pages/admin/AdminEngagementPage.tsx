@@ -8,6 +8,9 @@ import {
   RefreshCw,
   Square,
   Users,
+  Download,
+  TrendingUp,
+  CheckCircle2,
 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { engagementService } from '../../services/engagement.service';
@@ -27,12 +30,13 @@ export const AdminEngagementPage: React.FC = () => {
   const [videos, setVideos] = useState<Video[]>([]);
   const [activeSessions, setActiveSessions] = useState<AdminActiveSessionItem[]>([]);
   const [maxConcurrent, setMaxConcurrent] = useState(2);
+  const [trendDays, setTrendDays] = useState<7 | 30>(7);
   const [loading, setLoading] = useState(true);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (daysParam: 7 | 30 = trendDays) => {
     setLoading(true);
     const [aRes, rRes, vRes, sRes] = await Promise.all([
-      engagementService.getAnalytics().catch(() => null),
+      engagementService.getAnalytics(daysParam).catch(() => null),
       engagementService.getReactionSummaries().catch(() => ({ success: false, summaries: {} })),
       videoService.getVideos(1, 100, '').catch(() => ({ videos: [] })),
       sessionService.getActiveSessionsAdmin().catch(() => null),
@@ -46,11 +50,11 @@ export const AdminEngagementPage: React.FC = () => {
       setMaxConcurrent(sRes.maxConcurrentPerAccount || 2);
     }
     setLoading(false);
-  }, []);
+  }, [trendDays]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    loadData(trendDays);
+  }, [loadData, trendDays]);
 
   const handleTerminateSession = async (userId: string, sessionId: string) => {
     try {
@@ -83,6 +87,72 @@ export const AdminEngagementPage: React.FC = () => {
   const totalViews = videos.reduce((sum, v) => sum + (v.views || 0), 0);
   const totalReactions = analytics?.reactions.totalReactions || 0;
   const overallMatch = analytics?.reactions.overallMatchPercent;
+  const overallCompletion = analytics?.progress.overallCompletionPercent;
+
+  const completionMap = useMemo(() => {
+    const map = new Map<string, NonNullable<NonNullable<EngagementAnalyticsResponse['progress']>['completionByVideo']>[number]>();
+    for (const item of analytics?.progress.completionByVideo || []) {
+      map.set(item.videoId, item);
+    }
+    return map;
+  }, [analytics]);
+
+  const dailyTrends = analytics?.dailyTrends || [];
+  const maxTrendValue = useMemo(() => {
+    let m = 1;
+    for (const pt of dailyTrends) {
+      const total = pt.plays + pt.reactions + pt.watchlistSaves;
+      if (total > m) m = total;
+    }
+    return m;
+  }, [dailyTrends]);
+
+  const handleExportCsv = () => {
+    const escapeCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      'Rank',
+      'VideoId',
+      'Title',
+      'Section',
+      'Views',
+      'StartedWatchers',
+      'CompletedWatchers',
+      'CompletionRatePercent',
+      'Reactions',
+      'SentimentMatchPercent',
+      'WatchlistSaves',
+    ];
+    const rows = rankedVideos.map((vid, idx) => {
+      const sum = reactionSummaries[vid.id];
+      const saves = watchlistCountMap.get(vid.id) || 0;
+      const comp = completionMap.get(vid.id);
+      return [
+        idx + 1,
+        vid.id,
+        vid.title,
+        vid.contentType || 'MOVIE',
+        vid.views || 0,
+        comp?.startedCount || 0,
+        comp?.completedCount || 0,
+        comp ? comp.completionRatePercent : 0,
+        sum?.total || 0,
+        sum?.matchPercent ?? '',
+        saves,
+      ]
+        .map(escapeCell)
+        .join(',');
+    });
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `velorix-engagement-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-8">
@@ -92,21 +162,49 @@ export const AdminEngagementPage: React.FC = () => {
             <BarChart3 className="w-6 h-6 text-[#8B3DFF]" /> Audience Engagement & Live Streams
           </h1>
           <p className="text-xs text-slate-400">
-            Real-time Views, Emoji Sentiment, Watchlist Saves & Active Concurrent Playback Sessions
+            Real-time Views, Completion Rates, {trendDays}-Day Trends, Emoji Sentiment & Live Sessions
           </p>
         </div>
 
-        <Button
-          variant="secondary"
-          icon={<RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />}
-          onClick={loadData}
-        >
-          Refresh Analytics
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-white/[0.04] border border-white/10 p-1">
+            {([7, 30] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setTrendDays(d)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                  trendDays === d
+                    ? 'bg-gradient-to-r from-[#8B3DFF] to-[#E11D48] text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {d}D
+              </button>
+            ))}
+          </div>
+
+          <Button
+            variant="secondary"
+            icon={<Download className="w-4 h-4" />}
+            onClick={handleExportCsv}
+            disabled={rankedVideos.length === 0}
+          >
+            Export CSV
+          </Button>
+
+          <Button
+            variant="secondary"
+            icon={<RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />}
+            onClick={() => loadData(trendDays)}
+          >
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <div className="glass-panel rounded-2xl p-5 border border-white/10 space-y-1">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
             <Eye className="w-3.5 h-3.5 text-purple-400" /> Total Views
@@ -143,11 +241,164 @@ export const AdminEngagementPage: React.FC = () => {
 
         <div className="glass-panel rounded-2xl p-5 border border-white/10 space-y-1">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" /> Completion Rate
+          </span>
+          <p className="text-2xl font-display font-extrabold text-sky-300">
+            {overallCompletion !== null && overallCompletion !== undefined ? `${overallCompletion}%` : '—'}
+          </p>
+        </div>
+
+        <div className="glass-panel rounded-2xl p-5 border border-white/10 space-y-1">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
             <Radio className="w-3.5 h-3.5 text-emerald-400" /> Live Screens Now
           </span>
           <p className="text-2xl font-display font-extrabold text-emerald-400">
             {activeSessions.length}
           </p>
+        </div>
+      </div>
+
+      {/* 7D / 30D Daily Engagement Trend Chart */}
+      <div className="glass-panel rounded-3xl p-6 border border-white/10 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-display font-bold text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-[#FDE7C8]" /> {trendDays}-Day Activity Trend
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Daily playback heartbeats, emoji reactions, and watchlist saves
+            </p>
+          </div>
+          <div className="flex items-center gap-4 text-[11px] text-slate-300">
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#8B3DFF]" /> Playback
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#E11D48]" /> Reactions
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#FDE7C8]" /> Watchlist
+            </span>
+          </div>
+        </div>
+
+        {dailyTrends.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">No engagement activity recorded in this period.</p>
+        ) : (
+          <div className="flex items-end gap-1.5 h-44 pt-4 border-b border-white/10 pb-2 overflow-x-auto">
+            {dailyTrends.map((pt) => {
+              const totalDay = pt.plays + pt.reactions + pt.watchlistSaves;
+              const playPct = Math.round((pt.plays / maxTrendValue) * 100);
+              const reactPct = Math.round((pt.reactions / maxTrendValue) * 100);
+              const wlPct = Math.round((pt.watchlistSaves / maxTrendValue) * 100);
+              const shortLabel = pt.date.slice(5);
+              return (
+                <div
+                  key={pt.date}
+                  className="flex-1 min-w-[20px] h-full flex flex-col justify-end items-center gap-1 group relative"
+                  title={`${pt.date}: ${pt.plays} plays, ${pt.reactions} reactions, ${pt.watchlistSaves} watchlist`}
+                >
+                  <div className="w-full max-w-[24px] h-32 flex flex-col justify-end rounded-t-lg overflow-hidden bg-white/[0.03]">
+                    {pt.watchlistSaves > 0 && (
+                      <div
+                        className="w-full bg-[#FDE7C8] transition-all duration-300"
+                        style={{ height: `${Math.max(4, wlPct)}%` }}
+                      />
+                    )}
+                    {pt.reactions > 0 && (
+                      <div
+                        className="w-full bg-[#E11D48] transition-all duration-300"
+                        style={{ height: `${Math.max(4, reactPct)}%` }}
+                      />
+                    )}
+                    {pt.plays > 0 && (
+                      <div
+                        className="w-full bg-[#8B3DFF] transition-all duration-300"
+                        style={{ height: `${Math.max(4, playPct)}%` }}
+                      />
+                    )}
+                  </div>
+                  <span className="text-[9px] text-slate-400 font-mono">
+                    {trendDays === 7 || Number(pt.date.slice(8)) % 3 === 0 ? shortLabel : ''}
+                  </span>
+                  {totalDay > 0 && (
+                    <span className="text-[9px] font-bold text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity absolute -top-1">
+                      {totalDay}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* First-Party Playback Retention Funnel (Start -> 25% -> 50% -> 75% -> 90%+ Completed) */}
+      <div className="glass-panel rounded-3xl p-6 border border-white/10 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-display font-bold text-white flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-sky-400" /> First-Party Playback Retention Funnel
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Server-side drop-off curve across viewer sessions (immune to browser ad-blockers)
+            </p>
+          </div>
+          <span className="text-xs text-sky-300 font-semibold">
+            {analytics?.progress.retentionFunnel?.started || 0} Play Sessions
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {[
+            {
+              label: 'Started (≥5s)',
+              pct: analytics?.progress.retentionFunnel?.percentages.start ?? 0,
+              count: analytics?.progress.retentionFunnel?.started ?? 0,
+              gradient: 'from-violet-500 to-indigo-500',
+            },
+            {
+              label: 'Reached 25%',
+              pct: analytics?.progress.retentionFunnel?.percentages.p25 ?? 0,
+              count: analytics?.progress.retentionFunnel?.reached25 ?? 0,
+              gradient: 'from-indigo-500 to-sky-500',
+            },
+            {
+              label: 'Reached 50%',
+              pct: analytics?.progress.retentionFunnel?.percentages.p50 ?? 0,
+              count: analytics?.progress.retentionFunnel?.reached50 ?? 0,
+              gradient: 'from-sky-500 to-cyan-400',
+            },
+            {
+              label: 'Reached 75%',
+              pct: analytics?.progress.retentionFunnel?.percentages.p75 ?? 0,
+              count: analytics?.progress.retentionFunnel?.reached75 ?? 0,
+              gradient: 'from-cyan-400 to-emerald-400',
+            },
+            {
+              label: 'Completed (90%+)',
+              pct: analytics?.progress.retentionFunnel?.percentages.p90 ?? 0,
+              count: analytics?.progress.retentionFunnel?.completed90 ?? 0,
+              gradient: 'from-emerald-400 to-teal-300',
+            },
+          ].map((step) => (
+            <div
+              key={step.label}
+              className="rounded-2xl p-3.5 bg-white/[0.03] border border-white/10 space-y-2"
+            >
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-300">{step.label}</span>
+                <span className="font-extrabold text-white">{step.pct}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={`h-full rounded-full bg-gradient-to-r ${step.gradient} transition-all duration-500`}
+                  style={{ width: `${step.pct}%` }}
+                />
+              </div>
+              <p className="text-[10px] text-slate-400">{step.count} sessions</p>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -263,6 +514,7 @@ export const AdminEngagementPage: React.FC = () => {
                 <th className="p-4">Rank & Title</th>
                 <th className="p-4">Section</th>
                 <th className="p-4">Views</th>
+                <th className="p-4">Completion Rate</th>
                 <th className="p-4">Reactions</th>
                 <th className="p-4">Sentiment</th>
                 <th className="p-4">Watchlist Saves</th>
@@ -272,6 +524,7 @@ export const AdminEngagementPage: React.FC = () => {
               {rankedVideos.slice(0, 15).map((vid, idx) => {
                 const sum = reactionSummaries[vid.id];
                 const saves = watchlistCountMap.get(vid.id) || 0;
+                const comp = completionMap.get(vid.id);
                 return (
                   <tr key={vid.id} className="hover:bg-white/[0.04] transition-colors">
                     <td className="p-4 flex items-center gap-3">
@@ -282,6 +535,26 @@ export const AdminEngagementPage: React.FC = () => {
                       {vid.contentType || 'MOVIE'}
                     </td>
                     <td className="p-4 text-xs font-bold text-white">{vid.views || 0}</td>
+                    <td className="p-4 text-xs">
+                      {comp ? (
+                        <div className="space-y-1 min-w-[110px]">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-sky-300">{comp.completionRatePercent}%</span>
+                            <span className="text-slate-400">
+                              {comp.completedCount}/{comp.startedCount}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400"
+                              style={{ width: `${comp.completionRatePercent}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
+                    </td>
                     <td className="p-4 text-xs text-slate-300">{sum?.total || 0}</td>
                     <td className="p-4 text-xs">
                       {sum && sum.total > 0 && sum.matchPercent !== null ? (

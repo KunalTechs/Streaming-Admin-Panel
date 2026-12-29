@@ -91,6 +91,19 @@ export const videoService = {
     return response.data;
   },
 
+  addSubtitle: async (
+    videoId: string,
+    payload: { fileKey: string; language: string; label?: string }
+  ): Promise<{ success: boolean; video: Video }> => {
+    const response = await apiClient.post(`/videos/${videoId}/subtitles`, payload);
+    return response.data;
+  },
+
+  deleteSubtitle: async (videoId: string, language: string): Promise<{ success: boolean; video: Video }> => {
+    const response = await apiClient.delete(`/videos/${videoId}/subtitles/${encodeURIComponent(language)}`);
+    return response.data;
+  },
+
   deleteVideo: async (id: string): Promise<{ message: string }> => {
     const response = await apiClient.delete(`/videos/${id}`);
     return response.data;

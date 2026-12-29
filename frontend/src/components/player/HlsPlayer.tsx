@@ -22,6 +22,7 @@ import {
 import { engagementService } from '../../services/engagement.service';
 import { sessionService } from '../../services/session.service';
 import { videoService } from '../../services/video.service';
+import { ExternalSubtitleTrack } from '../../types/video.types';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
 
 export interface AudioTrackItem {
@@ -38,6 +39,62 @@ export interface SubtitleTrackItem {
   isDefault?: boolean;
 }
 
+interface ThumbnailCue {
+  start: number;
+  end: number;
+  src: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const parseVttTimestamp = (raw: string): number => {
+  const clean = raw.trim().replace(",", ".");
+  const parts = clean.split(":").map(Number);
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+};
+
+const parseThumbnailVtt = (vttText: string, vttUrl: string): ThumbnailCue[] => {
+  const baseDir = vttUrl.replace(/[^/?#]+(\?.*)?$/, "");
+  const lines = vttText.replace(/\r/g, "").split("\n");
+  const cues: ThumbnailCue[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line.includes("-->")) continue;
+    const [startRaw, endRaw] = line.split("-->");
+    const start = parseVttTimestamp(startRaw);
+    const end = parseVttTimestamp(endRaw.split(/\s+/)[0] || "0");
+
+    let targetLine = "";
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = lines[j].trim();
+      if (!candidate) break;
+      if (candidate.includes("#xywh=")) {
+        targetLine = candidate;
+        i = j;
+        break;
+      }
+    }
+    if (!targetLine) continue;
+
+    const [pathPart, xywhPart] = targetLine.split("#xywh=");
+    const [x, y, w, h] = (xywhPart || "").split(",").map((n) => parseInt(n, 10));
+    if ([x, y, w, h].some((n) => Number.isNaN(n))) continue;
+
+    const resolvedSrc = /^https?:\/\//i.test(pathPart) || pathPart.startsWith("/")
+      ? pathPart
+      : `${baseDir}${pathPart.replace(/^\.\//, "")}`;
+
+    cues.push({ start, end, src: resolvedSrc, x, y, w, h });
+  }
+  return cues;
+};
+
 interface HlsPlayerProps {
   src: string;
   videoId: string;
@@ -45,7 +102,13 @@ interface HlsPlayerProps {
   categoryName?: string;
   userId?: string;
   posterUrl?: string;
+  thumbnailsVttUrl?: string;
+  externalSubtitles?: ExternalSubtitleTrack[];
   isEncrypted?: boolean;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  creditsStartSec?: number | null;
+  onCreditsReached?: () => void;
   onBack?: () => void;
   onEnded?: () => void;
   onViewRecorded?: (views: number) => void;
@@ -60,7 +123,13 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   categoryName = 'Streaming Now',
   userId = 'guest',
   posterUrl,
+  thumbnailsVttUrl,
+  externalSubtitles = [],
   isEncrypted = false,
+  introStartSec = null,
+  introEndSec = null,
+  creditsStartSec = null,
+  onCreditsReached,
   onBack,
   onEnded,
   onViewRecorded,
@@ -121,6 +190,9 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPosition, setHoverPosition] = useState<number>(0);
+  const [dragSeekTime, setDragSeekTime] = useState<number | null>(null);
+  const [thumbnailCues, setThumbnailCues] = useState<ThumbnailCue[]>([]);
+  const dragSeekTimeRef = useRef<number | null>(null);
   const [skipFeedback, setSkipFeedback] = useState<{ dir: 'left' | 'right'; key: number } | null>(null);
   const [rewindAnimKey, setRewindAnimKey] = useState(0);
   const [forwardAnimKey, setForwardAnimKey] = useState(0);
@@ -130,9 +202,59 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   const [screenLimitError, setScreenLimitError] = useState<string | null>(null);
   const [bufferHealth, setBufferHealth] = useState<string>('Good');
 
+  // Load Trick-Play Sprite VTT Index (completely decoupled from HLS stream)
+  useEffect(() => {
+    const resolvedVttUrl =
+      thumbnailsVttUrl ||
+      (src && /\.m3u8(\?.*)?$/i.test(src) ? src.replace(/[^/?#]+(\?.*)?$/, 'thumbnails.vtt') : '');
+
+    if (!resolvedVttUrl) {
+      setThumbnailCues([]);
+      return;
+    }
+
+    let cancelled = false;
+    fetch(resolvedVttUrl)
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error('No VTT'))))
+      .then((text) => {
+        if (cancelled) return;
+        const parsed = parseThumbnailVtt(text, resolvedVttUrl);
+        setThumbnailCues(parsed);
+        // Preload first sprite sheet so initial hover preview appears instantaneously
+        if (parsed.length > 0) {
+          const preload = new Image();
+          preload.src = parsed[0].src;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setThumbnailCues([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [src, thumbnailsVttUrl]);
+
   const hlsRef = useRef<Hls | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const viewRecordedForIdRef = useRef<string | null>(null);
+  const creditsTriggeredRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    creditsTriggeredRef.current = false;
+  }, [videoId]);
+
+  useEffect(() => {
+    if (
+      creditsStartSec != null &&
+      creditsStartSec > 0 &&
+      currentTime >= creditsStartSec &&
+      !creditsTriggeredRef.current
+    ) {
+      creditsTriggeredRef.current = true;
+      onCreditsReached?.();
+    }
+  }, [currentTime, creditsStartSec, onCreditsReached]);
 
   const { activeProfile } = useUserAuthStore();
   const effectiveUserId = activeProfile?._id || userId;
@@ -274,11 +396,20 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     const isHls = src.includes('.m3u8') || src.includes('m3u8');
 
     if (isHls && Hls.isSupported()) {
+      const savedBw = Number(localStorage.getItem('velorix_abr_bw_bps') || 0);
       const hls = new Hls({
         debug: false,
         enableWorker: true,
         lowLatencyMode: true,
         backBufferLength: 60,
+        ...(Number.isFinite(savedBw) && savedBw >= 250000
+          ? { abrEwmaDefaultEstimate: savedBw }
+          : {}),
+        xhrSetup: (xhr, reqUrl) => {
+          if (reqUrl.includes('/api/videos/hls-key/')) {
+            xhr.withCredentials = true;
+          }
+        },
       });
 
       hlsRef.current = hls;
@@ -302,27 +433,40 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         onAudioTracksLoaded?.(formatted);
       };
 
+      const extFormatted: SubtitleTrackItem[] = externalSubtitles.map((s, idx) => ({
+        id: 1000 + idx,
+        name: s.label || s.language,
+        lang: s.language,
+        isDefault: false,
+      }));
+
       const syncSubtitleTracks = (rawSubs: Array<{ id: number; name?: string; lang?: string; default?: boolean }>) => {
-        const formatted: SubtitleTrackItem[] = rawSubs.map((sub, idx) => ({
+        const formattedHls: SubtitleTrackItem[] = rawSubs.map((sub, idx) => ({
           id: sub.id ?? idx,
           name: sub.name || sub.lang?.toUpperCase() || `Subtitle ${idx + 1}`,
           lang: sub.lang,
           isDefault: sub.default,
         }));
-        setSubtitleTracks(formatted);
+        const combined = [...formattedHls, ...extFormatted];
+        setSubtitleTracks(combined);
         if (hls.subtitleTrack >= 0) {
           setCurrentSubtitleTrack(hls.subtitleTrack);
           hls.subtitleDisplay = true;
         } else {
-          const def = formatted.find((s) => s.isDefault);
+          const def = formattedHls.find((s) => s.isDefault);
           if (def) {
             hls.subtitleTrack = def.id;
             hls.subtitleDisplay = true;
             setCurrentSubtitleTrack(def.id);
           }
         }
-        onSubtitleTracksLoaded?.(formatted);
+        onSubtitleTracksLoaded?.(combined);
       };
+
+      if (extFormatted.length > 0) {
+        setSubtitleTracks(extFormatted);
+        onSubtitleTracksLoaded?.(extFormatted);
+      }
 
       hls.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
         const availableLevels = data.levels.map((lvl, index) => ({
@@ -369,6 +513,19 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
         setActiveAutoLevel(data.level);
+        if (hls.bandwidthEstimate > 0) {
+          try {
+            localStorage.setItem('velorix_abr_bw_bps', String(Math.round(hls.bandwidthEstimate)));
+          } catch {}
+        }
+      });
+
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (hls.bandwidthEstimate > 0) {
+          try {
+            localStorage.setItem('velorix_abr_bw_bps', String(Math.round(hls.bandwidthEstimate)));
+          } catch {}
+        }
       });
 
       hls.on(Hls.Events.BUFFER_APPENDED, () => {
@@ -634,14 +791,14 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     }
   };
 
-  const updateSeekFromClientX = useCallback((clientX: number) => {
-    if (!progressBarRef.current || !videoRef.current || !duration) return;
+  const updateDragPreviewFromClientX = useCallback((clientX: number) => {
+    if (!progressBarRef.current || !duration) return;
     const rect = progressBarRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
     const pos = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
     const newTime = pos * duration;
-    videoRef.current.currentTime = newTime;
-    setCurrentTime(newTime);
+    dragSeekTimeRef.current = newTime;
+    setDragSeekTime(newTime);
     setHoverTime(newTime);
     setHoverPosition(Math.min(Math.max(clientX - rect.left, 0), rect.width));
   }, [duration]);
@@ -649,10 +806,18 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   useEffect(() => {
     if (!isDraggingSeek) return;
     const handleMouseMove = (e: MouseEvent) => {
-      updateSeekFromClientX(e.clientX);
+      updateDragPreviewFromClientX(e.clientX);
       resetControlsTimeout();
     };
     const handleMouseUp = () => {
+      const targetTime = dragSeekTimeRef.current;
+      if (videoRef.current && targetTime !== null) {
+        videoRef.current.currentTime = targetTime;
+        setCurrentTime(targetTime);
+      }
+      dragSeekTimeRef.current = null;
+      setDragSeekTime(null);
+      setHoverTime(null);
       setIsDraggingSeek(false);
     };
     window.addEventListener('mousemove', handleMouseMove);
@@ -661,7 +826,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [isDraggingSeek, updateSeekFromClientX, resetControlsTimeout]);
+  }, [isDraggingSeek, updateDragPreviewFromClientX, resetControlsTimeout]);
 
   const handleMouseMoveProgress = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!progressBarRef.current || !duration) return;
@@ -725,18 +890,39 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   };
 
   const changeSubtitleTrack = (trackId: number) => {
-    if (hlsRef.current) {
-      hlsRef.current.subtitleTrack = trackId;
-      hlsRef.current.subtitleDisplay = trackId !== -1;
-      setCurrentSubtitleTrack(trackId);
-      setShowSubtitleMenu(false);
+    const isExternal = trackId >= 1000;
+    const extTarget = isExternal ? externalSubtitles[trackId - 1000] : null;
 
-      if (trackId === -1) {
-        triggerToast('Subtitles: Off', 2400);
-      } else {
-        const selected = subtitleTracks.find((t) => t.id === trackId);
-        triggerToast(`Subtitles: ${selected?.name || `Track ${trackId + 1}`}`, 2600);
+    if (hlsRef.current) {
+      hlsRef.current.subtitleTrack = !isExternal && trackId >= 0 ? trackId : -1;
+      hlsRef.current.subtitleDisplay = !isExternal && trackId >= 0;
+    }
+
+    const videoEl = videoRef.current;
+    if (videoEl?.textTracks) {
+      for (let i = 0; i < videoEl.textTracks.length; i++) {
+        const tt = videoEl.textTracks[i];
+        const matchesAnyExternal = externalSubtitles.some(
+          (ext) => (ext.label || ext.language) === tt.label && ext.language === tt.language
+        );
+        if (matchesAnyExternal) {
+          const matchesTarget =
+            extTarget &&
+            (extTarget.label || extTarget.language) === tt.label &&
+            extTarget.language === tt.language;
+          tt.mode = matchesTarget ? 'showing' : 'disabled';
+        }
       }
+    }
+
+    setCurrentSubtitleTrack(trackId);
+    setShowSubtitleMenu(false);
+
+    if (trackId === -1) {
+      triggerToast('Subtitles: Off', 2400);
+    } else {
+      const selected = subtitleTracks.find((t) => t.id === trackId);
+      triggerToast(`Subtitles: ${selected?.name || `Track ${trackId + 1}`}`, 2600);
     }
   };
 
@@ -816,8 +1002,23 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     );
   };
 
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const effectiveScrubTime = dragSeekTime !== null ? dragSeekTime : currentTime;
+  const progressPercent = duration > 0 ? (effectiveScrubTime / duration) * 100 : 0;
   const bufferPercent = duration > 0 ? (bufferedEnd / duration) * 100 : 0;
+
+  const activePreviewTime = dragSeekTime !== null ? dragSeekTime : hoverTime;
+  const activeThumbnailCue = React.useMemo(() => {
+    if (activePreviewTime === null || thumbnailCues.length === 0) return null;
+    for (let i = 0; i < thumbnailCues.length; i++) {
+      const cue = thumbnailCues[i];
+      if (activePreviewTime >= cue.start && activePreviewTime <= cue.end) {
+        return cue;
+      }
+    }
+    return activePreviewTime > thumbnailCues[thumbnailCues.length - 1].end
+      ? thumbnailCues[thumbnailCues.length - 1]
+      : thumbnailCues[0];
+  }, [activePreviewTime, thumbnailCues]);
 
   return (
     <div
@@ -859,7 +1060,17 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
           setIsPlaying(false);
           if (onEnded) onEnded();
         }}
-      />
+      >
+        {externalSubtitles.map((ext) => (
+          <track
+            key={`${ext.language}:${ext.fileKey}`}
+            kind="subtitles"
+            src={ext.url}
+            srcLang={ext.language}
+            label={ext.label || ext.language}
+          />
+        ))}
+      </video>
 
       {/* Center Play / Pause Burst Feedback (Triggers on Canvas Click / Space / Button Toggle) */}
       {playBurst && (
@@ -1091,13 +1302,35 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
             showControls || !isPlaying ? 'translate-y-0' : 'translate-y-3'
           }`}
         >
+          {introStartSec != null &&
+            introEndSec != null &&
+            introEndSec > introStartSec &&
+            currentTime >= introStartSec &&
+            currentTime < introEndSec - 0.5 && (
+              <div className="flex justify-end pb-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = introEndSec;
+                      setCurrentTime(introEndSec);
+                    }
+                    resetControlsTimeout();
+                  }}
+                  className="pointer-events-auto px-4 py-2 rounded-xl bg-white/95 hover:bg-white text-slate-950 font-extrabold text-xs uppercase tracking-wider shadow-2xl border border-white transition transform hover:scale-105 active:scale-95"
+                >
+                  Skip Intro →
+                </button>
+              </div>
+            )}
           {/* Netflix/Prime Video Interactive Scrubber Bar (Click + Drag) */}
           <div
             ref={progressBarRef}
             onMouseDown={(e) => {
               e.stopPropagation();
               setIsDraggingSeek(true);
-              updateSeekFromClientX(e.clientX);
+              updateDragPreviewFromClientX(e.clientX);
               resetControlsTimeout();
             }}
             onMouseMove={handleMouseMoveProgress}
@@ -1128,15 +1361,43 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
               style={{ left: `${progressPercent}%` }}
             />
 
-            {/* Hover Tooltip Timestamp */}
-            {hoverTime !== null && (
-              <div
-                className="absolute -top-8 -translate-x-1/2 px-2.5 py-1 rounded-lg bg-[#180820]/95 backdrop-blur-md border border-purple-400/40 text-[11px] font-extrabold text-white shadow-xl pointer-events-none animate-fadeIn"
-                style={{ left: `${hoverPosition}px` }}
-              >
-                {formatTime(hoverTime)}
-              </div>
-            )}
+            {/* Trick-Play Sprite Frame + Timestamp Hover Tooltip */}
+            {activePreviewTime !== null && (() => {
+              const barW = progressBarRef.current?.clientWidth || 0;
+              const halfPreview = activeThumbnailCue ? activeThumbnailCue.w / 2 + 8 : 36;
+              const clampedLeft =
+                barW > halfPreview * 2
+                  ? Math.min(Math.max(hoverPosition, halfPreview), barW - halfPreview)
+                  : hoverPosition;
+              return (
+                <div
+                  className="absolute bottom-6 -translate-x-1/2 flex flex-col items-center pointer-events-none animate-fadeIn z-40"
+                  style={{ left: `${clampedLeft}px` }}
+                >
+                  {activeThumbnailCue ? (
+                    <div className="rounded-xl overflow-hidden bg-[#120416]/95 border border-purple-400/50 shadow-2xl shadow-black/90 p-1">
+                      <div
+                        className="rounded-lg overflow-hidden bg-black"
+                        style={{
+                          width: `${activeThumbnailCue.w}px`,
+                          height: `${activeThumbnailCue.h}px`,
+                          backgroundImage: `url(${activeThumbnailCue.src})`,
+                          backgroundPosition: `-${activeThumbnailCue.x}px -${activeThumbnailCue.y}px`,
+                          backgroundRepeat: 'no-repeat',
+                        }}
+                      />
+                      <div className="pt-1 pb-0.5 text-center text-[11px] font-extrabold text-white tracking-wide">
+                        {formatTime(activePreviewTime)}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="px-2.5 py-1 rounded-lg bg-[#180820]/95 backdrop-blur-md border border-purple-400/40 text-[11px] font-extrabold text-white shadow-xl">
+                      {formatTime(activePreviewTime)}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Controls Lower Row */}

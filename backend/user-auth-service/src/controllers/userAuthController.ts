@@ -4,10 +4,30 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import Profile from "../models/Profile.js";
 import UserRefreshToken from "../models/UserRefreshToken.js";
+import {
+  getUserMeCache,
+  setUserMeCache,
+  invalidateUserMeCache,
+  setUserSuspendedCache,
+  revokeUserAccessTokens,
+} from "../config/redis.js";
 
 const getSecret = (): string => {
   return process.env.USER_JWT_SECRET || process.env.JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated";
 };
+
+const serializeProfile = (p: any) => ({
+  _id: String(p._id),
+  id: String(p._id),
+  userId: String(p.userId),
+  name: p.name,
+  avatar: p.avatarUrl || "/avatars/avatar-1.svg",
+  avatarUrl: p.avatarUrl || "/avatars/avatar-1.svg",
+  isKids: Boolean(p.isKids),
+  hasPin: Boolean(p.pinCode),
+  languagePreference: p.languagePreference || "en",
+  createdAt: p.createdAt,
+});
 
 // Generate Short-Lived Access Token (15 Minutes)
 const generateAccessToken = (userId: string, email: string): string => {
@@ -117,7 +137,15 @@ export const login = async (req: Request, res: Response): Promise<Response | voi
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
-    const profiles = await Profile.find({ userId: user._id }).sort("createdAt");
+    if (user.isSuspended) {
+      return res.status(403).json({
+        message: user.suspendedReason
+          ? `Account suspended: ${user.suspendedReason}`
+          : "Your account has been suspended by an administrator.",
+      });
+    }
+
+    const profiles = (await Profile.find({ userId: user._id }).sort("createdAt")).map(serializeProfile);
 
     const accessToken = generateAccessToken(user._id.toString(), user.email);
     const refreshToken = await createRefreshTokenSession(user._id.toString(), req);
@@ -165,6 +193,13 @@ export const refreshToken = async (req: Request, res: Response): Promise<Respons
     if (!user) {
       await UserRefreshToken.deleteOne({ _id: session._id });
       return res.status(404).json({ message: "User account not found" });
+    }
+
+    if (user.isSuspended) {
+      await UserRefreshToken.deleteMany({ userId: user._id });
+      return res.status(403).json({
+        message: "Account has been suspended. Please contact support.",
+      });
     }
 
     // Refresh Token Rotation: Delete old refresh token & issue new pair
@@ -235,12 +270,24 @@ export const getMe = async (req: Request, res: Response): Promise<Response | voi
       return res.status(401).json({ message: "Unauthorized" });
     }
 
-    const user = await User.findById(req.consumerUser.id).select("-password");
+    const userId = String(req.consumerUser.id);
+    const cached = await getUserMeCache(userId);
+    if (cached) {
+      return res.status(200).json({
+        success: true,
+        user: cached.user,
+        profiles: cached.profiles,
+      });
+    }
+
+    const user = await User.findById(userId).select("-password").lean();
     if (!user) {
       return res.status(404).json({ message: "User account not found" });
     }
 
-    const profiles = await Profile.find({ userId: user._id }).sort("createdAt");
+    const profilesRaw = await Profile.find({ userId: user._id }).sort("createdAt").lean();
+    const profiles = profilesRaw.map(serializeProfile);
+    await setUserMeCache(userId, { user, profiles });
 
     return res.status(200).json({
       success: true,
@@ -256,7 +303,7 @@ export const createProfile = async (req: Request, res: Response): Promise<Respon
   try {
     if (!req.consumerUser) return res.status(401).json({ message: "Unauthorized" });
 
-    const { name, isKids, avatarUrl, pinCode } = req.body;
+    const { name, isKids, avatarUrl, avatar, pinCode } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ message: "Profile name is required" });
     }
@@ -266,17 +313,30 @@ export const createProfile = async (req: Request, res: Response): Promise<Respon
       return res.status(400).json({ message: "Maximum 5 profiles allowed per account" });
     }
 
+    const resolvedAvatar =
+      avatarUrl ||
+      avatar ||
+      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80";
+    const cleanPin = pinCode && /^\d{4,6}$/.test(String(pinCode).trim()) ? String(pinCode).trim() : undefined;
+
     const newProfile = await Profile.create({
       userId: req.consumerUser.id,
       name: name.trim(),
       isKids: !!isKids,
-      avatarUrl: avatarUrl || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
-      pinCode: pinCode || null,
+      avatarUrl: resolvedAvatar,
+      ...(cleanPin ? { pinCode: cleanPin } : {}),
     });
 
+    await invalidateUserMeCache(String(req.consumerUser.id));
+    const profiles = (await Profile.find({ userId: req.consumerUser.id }).sort("createdAt")).map(
+      serializeProfile
+    );
+
     return res.status(201).json({
+      success: true,
       message: "Profile created successfully",
-      profile: newProfile,
+      profile: serializeProfile(newProfile),
+      profiles,
     });
   } catch (error: any) {
     return res.status(500).json({ message: "Failed to create profile", error: error.message });
@@ -290,9 +350,18 @@ export const updateProfile = async (req: Request, res: Response): Promise<Respon
     const { profileId } = req.params;
     const { name, isKids, avatarUrl, pinCode } = req.body;
 
+    const updatePayload: Record<string, unknown> = {};
+    if (name !== undefined) updatePayload.name = String(name).trim();
+    if (isKids !== undefined) updatePayload.isKids = Boolean(isKids);
+    if (avatarUrl !== undefined) updatePayload.avatarUrl = avatarUrl;
+    if (pinCode !== undefined) {
+      updatePayload.pinCode =
+        pinCode && /^\d{4,6}$/.test(String(pinCode).trim()) ? String(pinCode).trim() : null;
+    }
+
     const updated = await Profile.findOneAndUpdate(
       { _id: profileId, userId: req.consumerUser.id },
-      { name, isKids, avatarUrl, pinCode },
+      updatePayload,
       { new: true, runValidators: true }
     );
 
@@ -300,7 +369,17 @@ export const updateProfile = async (req: Request, res: Response): Promise<Respon
       return res.status(404).json({ message: "Profile not found" });
     }
 
-    return res.status(200).json({ message: "Profile updated", profile: updated });
+    await invalidateUserMeCache(String(req.consumerUser.id));
+    const profiles = (await Profile.find({ userId: req.consumerUser.id }).sort("createdAt")).map(
+      serializeProfile
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile updated",
+      profile: serializeProfile(updated),
+      profiles,
+    });
   } catch (error: any) {
     return res.status(500).json({ message: "Failed to update profile", error: error.message });
   }
@@ -322,26 +401,69 @@ export const deleteProfile = async (req: Request, res: Response): Promise<Respon
       return res.status(404).json({ message: "Profile not found" });
     }
 
-    return res.status(200).json({ message: "Profile deleted successfully" });
+    await invalidateUserMeCache(String(req.consumerUser.id));
+    const profiles = (await Profile.find({ userId: req.consumerUser.id }).sort("createdAt")).map(
+      serializeProfile
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile deleted successfully",
+      profiles,
+    });
   } catch (error: any) {
     return res.status(500).json({ message: "Failed to delete profile", error: error.message });
   }
 };
 
-export const getAdminConsumerOverview = async (req: Request, res: Response): Promise<Response | void> => {
+export const verifyProfilePin = async (req: Request, res: Response): Promise<Response | void> => {
+  try {
+    if (!req.consumerUser) return res.status(401).json({ message: "Unauthorized" });
+
+    const { profileId } = req.params;
+    const rawPin = String(req.body?.pin || req.body?.pinCode || "").trim();
+
+    const profile = await Profile.findOne({ _id: profileId, userId: req.consumerUser.id });
+    if (!profile) {
+      return res.status(404).json({ success: false, message: "Profile not found" });
+    }
+
+    if (!profile.pinCode) {
+      return res.status(200).json({ success: true, verified: true });
+    }
+
+    if (!rawPin || profile.pinCode !== rawPin) {
+      return res.status(403).json({ success: false, verified: false, message: "Incorrect Profile PIN" });
+    }
+
+    return res.status(200).json({ success: true, verified: true });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: "PIN verification failed", error: error.message });
+  }
+};
+
+const verifyAdminJwt = (req: Request, res: Response): boolean => {
   const token = req.cookies?.jwt || req.cookies?.token || req.headers.authorization?.split(" ")[1];
   if (!token) {
-    return res.status(401).json({ success: false, error: "Admin authorization token required" });
+    res.status(401).json({ success: false, error: "Admin authorization token required" });
+    return false;
   }
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as any;
     if (!decoded || (decoded.role !== "admin" && decoded.role !== "superadmin")) {
-      return res.status(403).json({ success: false, error: "Admin or Superadmin role required" });
+      res.status(403).json({ success: false, error: "Admin or Superadmin role required" });
+      return false;
     }
+    return true;
   } catch {
-    return res.status(403).json({ success: false, error: "Invalid or expired admin token" });
+    res.status(403).json({ success: false, error: "Invalid or expired admin token" });
+    return false;
   }
+};
+
+export const getAdminConsumerOverview = async (req: Request, res: Response): Promise<Response | void> => {
+  if (!verifyAdminJwt(req, res)) return;
 
   try {
     const [totalUsers, totalProfiles, kidsProfiles, activeDeviceTokens, recentUsersRaw] =
@@ -377,5 +499,153 @@ export const getAdminConsumerOverview = async (req: Request, res: Response): Pro
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, error: error.message || "Failed to fetch consumer overview" });
+  }
+};
+
+export const getAdminConsumerUsers = async (req: Request, res: Response): Promise<Response | void> => {
+  if (!verifyAdminJwt(req, res)) return;
+
+  try {
+    const search = String(req.query.search || "").trim();
+    const status = String(req.query.status || "ALL").toUpperCase();
+    const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || "25"), 10) || 25));
+
+    const filter: Record<string, any> = {};
+    if (search) {
+      filter.email = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+    }
+    if (status === "SUSPENDED") {
+      filter.isSuspended = true;
+    } else if (status === "ACTIVE") {
+      filter.isSuspended = { $ne: true };
+    }
+
+    const [total, usersRaw] = await Promise.all([
+      User.countDocuments(filter),
+      User.find(filter)
+        .select("-password")
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+    ]);
+
+    const userIds = usersRaw.map((u) => u._id);
+    const [profilesRaw, tokenCounts] = await Promise.all([
+      Profile.find({ userId: { $in: userIds } }).sort({ createdAt: 1 }).lean(),
+      UserRefreshToken.aggregate([
+        { $match: { userId: { $in: userIds }, expiresAt: { $gt: new Date() } } },
+        { $group: { _id: "$userId", count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const profileMap = new Map<string, any[]>();
+    for (const p of profilesRaw) {
+      const uid = String(p.userId);
+      const arr = profileMap.get(uid) || [];
+      arr.push({
+        _id: String(p._id),
+        name: p.name,
+        avatar: p.avatarUrl || "/avatars/avatar-1.svg",
+        isKids: Boolean(p.isKids),
+        languagePreference: "en",
+      });
+      profileMap.set(uid, arr);
+    }
+
+    const deviceMap = new Map(tokenCounts.map((t) => [String(t._id), t.count]));
+
+    const users = usersRaw.map((u: any) => ({
+      id: String(u._id),
+      email: u.email,
+      isSuspended: Boolean(u.isSuspended),
+      suspendedAt: u.suspendedAt || null,
+      suspendedReason: u.suspendedReason || null,
+      createdAt: u.createdAt,
+      activeDeviceCount: deviceMap.get(String(u._id)) || 0,
+      profiles: profileMap.get(String(u._id)) || [],
+    }));
+
+    return res.status(200).json({
+      success: true,
+      users,
+      total,
+      page,
+      pages: Math.max(1, Math.ceil(total / limit)),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error.message || "Failed to list subscribers" });
+  }
+};
+
+export const updateConsumerStatus = async (req: Request, res: Response): Promise<Response | void> => {
+  if (!verifyAdminJwt(req, res)) return;
+
+  try {
+    const userId = String(req.params.userId);
+    const isSuspended = Boolean(req.body?.isSuspended);
+    const reason = req.body?.reason ? String(req.body.reason).trim() : null;
+
+    const updated = await User.findByIdAndUpdate(
+      userId,
+      {
+        isSuspended,
+        suspendedAt: isSuspended ? new Date() : null,
+        suspendedReason: isSuspended ? reason : null,
+      },
+      { new: true }
+    )
+      .select("-password")
+      .lean();
+
+    if (!updated) {
+      return res.status(404).json({ success: false, error: "Subscriber account not found" });
+    }
+
+    let revokedTokens = 0;
+    if (isSuspended) {
+      const del = await UserRefreshToken.deleteMany({ userId });
+      revokedTokens = del.deletedCount || 0;
+    }
+
+    await setUserSuspendedCache(userId, isSuspended, reason);
+
+    return res.status(200).json({
+      success: true,
+      message: isSuspended ? "Subscriber suspended" : "Subscriber reactivated",
+      revokedTokens,
+      user: {
+        id: String(updated._id),
+        email: updated.email,
+        isSuspended: Boolean((updated as any).isSuspended),
+        suspendedAt: (updated as any).suspendedAt || null,
+        suspendedReason: (updated as any).suspendedReason || null,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error.message || "Failed to update subscriber status" });
+  }
+};
+
+export const forceLogoutConsumer = async (req: Request, res: Response): Promise<Response | void> => {
+  if (!verifyAdminJwt(req, res)) return;
+
+  try {
+    const userId = String(req.params.userId);
+    const userExists = await User.exists({ _id: userId });
+    if (!userExists) {
+      return res.status(404).json({ success: false, error: "Subscriber account not found" });
+    }
+
+    const del = await UserRefreshToken.deleteMany({ userId });
+    await revokeUserAccessTokens(userId);
+    return res.status(200).json({
+      success: true,
+      message: "Revoked all active device sessions",
+      revokedCount: del.deletedCount || 0,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error.message || "Failed to revoke consumer sessions" });
   }
 };

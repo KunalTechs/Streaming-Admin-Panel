@@ -4,8 +4,10 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { Redis } from "ioredis";
+import { invalidateVideoCache, recordViewInRedis, withVideoReadCache } from "../config/redis.js";
 import {
   buildLiveVisibilityWhere,
+  isRecordLive,
   normalizePublishStatus,
   parseOptionalDate,
 } from "../utils/publishFilter.js";
@@ -42,6 +44,12 @@ const parseOptionalInt = (value: unknown): number | null => {
   if (value === undefined || value === null || value === "") return null;
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+const parseNonNegativeInt = (value: unknown): number | null => {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 };
 
 const VALID_MATURITY_RATINGS = new Set(["U", "U/A 7+", "U/A 13+", "U/A 16+", "A 18+"]);
@@ -82,6 +90,9 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
       seriesId,
       seasonNumber,
       episodeNumber,
+      introStartSec,
+      introEndSec,
+      creditsStartSec,
     } = req.body;
     
     if (!fileKey) {
@@ -133,6 +144,9 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
           publishAt: parseOptionalDate(publishAt),
           expireAt: parseOptionalDate(expireAt),
           durationLabel: durationLabel ? String(durationLabel).trim() : null,
+          introStartSec: parseNonNegativeInt(introStartSec),
+          introEndSec: parseNonNegativeInt(introEndSec),
+          creditsStartSec: parseNonNegativeInt(creditsStartSec),
           ...(cleanedSeriesId ? { series: { connect: { id: cleanedSeriesId } } } : {}),
           seasonNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(seasonNumber) : null,
           episodeNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(episodeNumber) : null,
@@ -168,6 +182,12 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
             tags: video.tags,
             contentType: video.contentType,
             isFeatured: video.isFeatured,
+            publishStatus: video.publishStatus,
+            publishAt: video.publishAt,
+            expireAt: video.expireAt,
+            status: video.status,
+            views: video.views,
+            createdAt: video.createdAt,
             seriesId: video.seriesId,
             seasonNumber: video.seasonNumber,
             episodeNumber: video.episodeNumber,
@@ -181,6 +201,7 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
       return video;
     });
 
+    await invalidateVideoCache();
     res
       .status(200)
       .json({ message: "video Upload successfully", video: newVideo });
@@ -233,6 +254,7 @@ export const deleteVideo = async (req: Request, res: Response): Promise<any> => 
       });
     });
 
+    await invalidateVideoCache();
     res.status(200).json({ message: "Video Deleted Successfully" });
   } catch (error) {
     console.error("Delete Error:", error);
@@ -259,11 +281,16 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
       durationLabel,
       releaseYear,
       maturityRating,
+      thumbnailKey,
+      thumbnailUrl,
       backdropKey,
       backdropUrl,
       seriesId,
       seasonNumber,
       episodeNumber,
+      introStartSec,
+      introEndSec,
+      creditsStartSec,
     } = req.body;
 
     const existing = await prisma.video.findUnique({ where: { id } });
@@ -317,6 +344,23 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
             maturityRating !== undefined
               ? normalizeMaturityRating(maturityRating)
               : existing.maturityRating,
+          introStartSec:
+            introStartSec !== undefined
+              ? parseNonNegativeInt(introStartSec)
+              : existing.introStartSec,
+          introEndSec:
+            introEndSec !== undefined ? parseNonNegativeInt(introEndSec) : existing.introEndSec,
+          creditsStartSec:
+            creditsStartSec !== undefined
+              ? parseNonNegativeInt(creditsStartSec)
+              : existing.creditsStartSec,
+          ...(thumbnailKey || thumbnailUrl !== undefined
+            ? {
+                thumbnailUrl: thumbnailKey
+                  ? `${process.env.CLOUDFRONT_URL}/${thumbnailKey}`
+                  : thumbnailUrl || null,
+              }
+            : {}),
           ...(backdropKey || backdropUrl !== undefined
             ? {
                 backdropUrl: backdropKey
@@ -356,6 +400,12 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
             tags: cleanedTags,
             contentType: video.contentType,
             isFeatured: video.isFeatured,
+            publishStatus: video.publishStatus,
+            publishAt: video.publishAt,
+            expireAt: video.expireAt,
+            status: video.status,
+            views: video.views,
+            createdAt: video.createdAt,
             seriesId: video.seriesId,
             seasonNumber: video.seasonNumber,
             episodeNumber: video.episodeNumber,
@@ -367,6 +417,7 @@ export const updateVideo = async (req: Request, res: Response): Promise<any> => 
       return video;
     });
 
+    await invalidateVideoCache();
     res.status(200).json({ 
       message: "Video updated successfully", 
       updatedVideo 
@@ -397,51 +448,65 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
     const l = parseInt(limit as string) || 10;
     const enforcePublished = !req.user || publishedOnly === "true";
 
-    const queryFilter: any = {
-      ...(search ? { title: { contains: search as string } } : {}),
-      ...(role === "admin" && adminId ? { authorId: adminId } : {}),
-      ...(categoryId ? { categoryId: categoryId as string } : {}),
-      ...(contentType ? { contentType: normalizeContentType(contentType) } : {}),
-      ...(seriesId ? { seriesId: seriesId as string } : {}),
-      ...(featured === "true" ? { isFeatured: true } : {}),
-      ...(enforcePublished ? buildLiveVisibilityWhere() : {}),
+    const runQuery = async () => {
+      const queryFilter: any = {
+        ...(search ? { title: { contains: search as string } } : {}),
+        ...(role === "admin" && adminId ? { authorId: adminId } : {}),
+        ...(categoryId ? { categoryId: categoryId as string } : {}),
+        ...(contentType ? { contentType: normalizeContentType(contentType) } : {}),
+        ...(seriesId ? { seriesId: seriesId as string } : {}),
+        ...(featured === "true" ? { isFeatured: true } : {}),
+        ...(enforcePublished ? buildLiveVisibilityWhere() : {}),
+      };
+
+      const orderBy = seriesId
+        ? [
+            { seasonNumber: "asc" as const },
+            { episodeNumber: "asc" as const },
+            { createdAt: "asc" as const },
+          ]
+        : sort === "trending"
+        ? [{ views: "desc" as const }, { createdAt: "desc" as const }]
+        : { createdAt: "desc" as const };
+
+      const [videos, total] = await Promise.all([
+        prisma.video.findMany({
+          where: queryFilter,
+          take: l,
+          skip: (p - 1) * l,
+          include: {
+            author: {
+              select: { username: true, email: true },
+            },
+            series: {
+              select: { id: true, title: true, thumbnailUrl: true, categoryId: true },
+            },
+          },
+          orderBy,
+        }),
+        prisma.video.count({ where: queryFilter }),
+      ]);
+
+      return {
+        videos,
+        pagination: {
+          total,
+          page: p,
+          pages: Math.ceil(total / l),
+        },
+      };
     };
 
-    const orderBy = seriesId
-      ? [
-          { seasonNumber: "asc" as const },
-          { episodeNumber: "asc" as const },
-          { createdAt: "asc" as const },
-        ]
-      : sort === "trending"
-      ? [{ views: "desc" as const }, { createdAt: "desc" as const }]
-      : { createdAt: "desc" as const };
+    const payload =
+      enforcePublished && role !== "admin"
+        ? await withVideoReadCache(
+            `list:p${p}:l${l}:s${String(search)}:c${String(categoryId || "")}:t${String(contentType || "")}:sr${String(seriesId || "")}:f${String(featured || "")}:o${String(sort || "")}`,
+            20,
+            runQuery
+          )
+        : await runQuery();
 
-    const videos = await prisma.video.findMany({
-      where: queryFilter,
-      take: l,
-      skip: (p - 1) * l,
-      include: {
-        author: {
-          select: { username: true, email: true },
-        },
-        series: {
-          select: { id: true, title: true, thumbnailUrl: true, categoryId: true },
-        },
-      },
-      orderBy,
-    });
-
-    const total = await prisma.video.count({ where: queryFilter });
-
-    res.json({
-      videos,
-      pagination: {
-        total,
-        page: p,
-        pages: Math.ceil(total / l),
-      },
-    });
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ error: "failed to fetch videos" });
   }
@@ -450,26 +515,40 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
 export const getVideoById = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
-    const video = await prisma.video.findUnique({
-      where: { id },
-      include: {
-        author: { select: { username: true, email: true } },
-        series: {
-          include: {
-            episodes: {
-              orderBy: [
-                { seasonNumber: "asc" },
-                { episodeNumber: "asc" },
-                { createdAt: "asc" },
-              ],
+    const enforcePublished = !req.user || req.query.publishedOnly === "true";
+
+    const fetchDetail = () => {
+      const liveWhere = buildLiveVisibilityWhere();
+      return prisma.video.findUnique({
+        where: { id },
+        include: {
+          author: { select: { username: true, email: true } },
+          series: {
+            include: {
+              episodes: {
+                ...(enforcePublished ? { where: liveWhere } : {}),
+                orderBy: [
+                  { seasonNumber: "asc" },
+                  { episodeNumber: "asc" },
+                  { createdAt: "asc" },
+                ],
+              },
             },
           },
         },
-      },
-    });
+      });
+    };
+
+    const video = enforcePublished
+      ? await withVideoReadCache(`detail:${id}`, 20, fetchDetail)
+      : await fetchDetail();
 
     if (!video) {
       return res.status(404).json({ error: "Video not found" });
+    }
+
+    if (enforcePublished && (!isRecordLive(video) || (video.series && !isRecordLive(video.series)))) {
+      return res.status(404).json({ error: "Title is currently unavailable or outside its release window" });
     }
 
     res.json({ video });
@@ -481,6 +560,11 @@ export const getVideoById = async (req: Request, res: Response): Promise<any> =>
 export const incrementViewCount = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
+    const redisViews = await recordViewInRedis(id);
+    if (redisViews !== null) {
+      return res.json({ success: true, id, views: redisViews, buffered: true });
+    }
+
     const updated = await prisma.video.update({
       where: { id },
       data: { views: { increment: 1 } },
@@ -522,6 +606,12 @@ export const retryTranscode = async (req: Request, res: Response): Promise<any> 
             tags: video.tags,
             contentType: video.contentType,
             isFeatured: video.isFeatured,
+            publishStatus: video.publishStatus,
+            publishAt: video.publishAt,
+            expireAt: video.expireAt,
+            status: video.status,
+            views: video.views,
+            createdAt: video.createdAt,
             seriesId: video.seriesId,
             seasonNumber: video.seasonNumber,
             episodeNumber: video.episodeNumber,
@@ -539,6 +629,94 @@ export const retryTranscode = async (req: Request, res: Response): Promise<any> 
   } catch (error) {
     console.error("Retry Transcode Error:", error);
     res.status(500).json({ error: "Failed to retry transcoding job" });
+  }
+};
+
+export const addVideoSubtitle = async (req: Request, res: Response): Promise<any> => {
+  try {
+    const id = req.params.id as string;
+    const { fileKey, language, label } = req.body;
+    if (!fileKey || !language) {
+      return res.status(400).json({ error: "fileKey and language are required" });
+    }
+
+    const video = await prisma.video.findUnique({ where: { id } });
+    if (!video) {
+      return res.status(404).json({ error: "Video not found" });
+    }
+
+    const cleanLang = String(language).trim();
+    const cleanLabel = label ? String(label).trim() : cleanLang;
+    const cleanKey = String(fileKey).trim().replace(/^\/+/, "");
+    const existingSubs = Array.isArray((video as any).externalSubtitles)
+      ? ((video as any).externalSubtitles as any[])
+      : [];
+
+    const nextSubs = [
+      ...existingSubs.filter((s) => String(s.language || "").toLowerCase() !== cleanLang.toLowerCase()),
+      {
+        language: cleanLang,
+        label: cleanLabel,
+        fileKey: cleanKey,
+        url: `/api/files/subtitle?key=${encodeURIComponent(cleanKey)}`,
+      },
+    ];
+
+    const existingLangs = Array.isArray(video.subtitleLanguages)
+      ? (video.subtitleLanguages as string[])
+      : [];
+    const nextLangs = Array.from(new Set([...existingLangs, cleanLang]));
+
+    const updated = await prisma.video.update({
+      where: { id },
+      data: {
+        externalSubtitles: nextSubs,
+        subtitleLanguages: nextLangs,
+      },
+    });
+
+    await invalidateVideoCache();
+    res.json({ success: true, video: updated, externalSubtitles: nextSubs });
+  } catch (error) {
+    console.error("Add Subtitle Error:", error);
+    res.status(500).json({ error: "Failed to add subtitle track" });
+  }
+};
+
+export const deleteVideoSubtitle = async (req: Request, res: Response): Promise<any> => {
+  try {
+    const id = req.params.id as string;
+    const language = decodeURIComponent(req.params.language as string).trim();
+    const video = await prisma.video.findUnique({ where: { id } });
+    if (!video) {
+      return res.status(404).json({ error: "Video not found" });
+    }
+
+    const existingSubs = Array.isArray((video as any).externalSubtitles)
+      ? ((video as any).externalSubtitles as any[])
+      : [];
+    const nextSubs = existingSubs.filter(
+      (s) => String(s.language || "").toLowerCase() !== language.toLowerCase()
+    );
+
+    const existingLangs = Array.isArray(video.subtitleLanguages)
+      ? (video.subtitleLanguages as string[])
+      : [];
+    const nextLangs = existingLangs.filter((l) => l.toLowerCase() !== language.toLowerCase());
+
+    const updated = await prisma.video.update({
+      where: { id },
+      data: {
+        externalSubtitles: nextSubs,
+        subtitleLanguages: nextLangs,
+      },
+    });
+
+    await invalidateVideoCache();
+    res.json({ success: true, video: updated, externalSubtitles: nextSubs });
+  } catch (error) {
+    console.error("Delete Subtitle Error:", error);
+    res.status(500).json({ error: "Failed to delete subtitle track" });
   }
 };
 
@@ -591,11 +769,8 @@ export const getHlsDecryptionKey = async (req: Request, res: Response): Promise<
     const video = await prisma.video.findUnique({ where: { id: videoId } });
     if (!video) return res.status(404).send("Video not found");
 
-    // Generate deterministic 16-byte key buffer for video
-    const keyBuffer = Buffer.from(
-      crypto.createHash("md5").update(`secret_drm_salt_${videoId}`).digest("hex").substring(0, 32),
-      "hex"
-    );
+    const drmSecret = process.env.HLS_DRM_SECRET || "velorix_drm_master_secret_key";
+    const keyBuffer = crypto.createHmac("sha256", drmSecret).update(videoId).digest().subarray(0, 16);
 
     res.setHeader("Content-Type", "application/octet-stream");
     res.setHeader("Cache-Control", "no-store, private");

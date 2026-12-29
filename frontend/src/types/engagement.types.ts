@@ -75,8 +75,43 @@ export interface ReactionSummariesResponse {
   summaries: Record<string, VideoReactionSummary>;
 }
 
+export interface VideoCompletionMetric {
+  videoId: string;
+  startedCount: number;
+  completedCount: number;
+  completionRatePercent: number;
+  reached25Percent?: number;
+  reached50Percent?: number;
+  reached75Percent?: number;
+  avgProgressSeconds: number;
+  avgWatchPercent: number | null;
+}
+
+export interface RetentionFunnelSummary {
+  started: number;
+  reached25: number;
+  reached50: number;
+  reached75: number;
+  completed90: number;
+  percentages: {
+    start: number;
+    p25: number;
+    p50: number;
+    p75: number;
+    p90: number;
+  };
+}
+
+export interface EngagementDailyTrendPoint {
+  date: string;
+  plays: number;
+  watchlistSaves: number;
+  reactions: number;
+}
+
 export interface EngagementAnalyticsResponse {
   success: boolean;
+  days?: number;
   watchlist: {
     totalSaves: number;
     uniqueProfiles: number;
@@ -89,6 +124,9 @@ export interface EngagementAnalyticsResponse {
   progress: {
     activeProgressRecords: number;
     uniqueWatchers: number;
+    overallCompletionPercent?: number | null;
+    completionByVideo?: VideoCompletionMetric[];
+    retentionFunnel?: RetentionFunnelSummary;
   };
   reactions: {
     totalReactions: number;
@@ -97,6 +135,14 @@ export interface EngagementAnalyticsResponse {
     overallMatchPercent: number | null;
     emojiBreakdown: Record<string, number>;
   };
+  dailyTrends?: EngagementDailyTrendPoint[];
+}
+
+export interface RecommendationFeedResponse {
+  success: boolean;
+  mode: 'personalized' | 'cold_start';
+  topInterests?: string[];
+  items: Video[];
 }
 
 export interface DeepHealthResponse {

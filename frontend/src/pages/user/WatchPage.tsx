@@ -50,16 +50,21 @@ export const WatchPage: React.FC = () => {
     fetchWatchlist(viewerProfileId);
   }, [viewerProfileId, fetchWatchlist]);
 
+  const isKidsProfile = Boolean(activeProfile?.isKids);
+
   useEffect(() => {
     if (!id) return;
+    let cancelled = false;
+
     const fetchVideoAndEngagement = async () => {
       try {
         setLoading(true);
-        const [fetchedVideo, catalogRes, reactionsRes] = await Promise.all([
+        const [fetchedVideo, reactionsRes, relatedRecRes] = await Promise.all([
           videoService.getVideoById(id),
-          videoService.getVideos(1, 12, '', ''),
           engagementService.getReactions(id, viewerProfileId).catch(() => null),
+          engagementService.getRelatedRecommendations(id, 12).catch(() => null),
         ]);
+        if (cancelled) return;
 
         setVideo(fetchedVideo);
         if (fetchedVideo?.seasonNumber) {
@@ -69,23 +74,36 @@ export const WatchPage: React.FC = () => {
         }
         setUpNextCountdown(null);
 
-        const videoTags = new Set((fetchedVideo?.tags || []).map((t) => t.toLowerCase()));
-        const isKids = Boolean(activeProfile?.isKids);
-        const candidates = (catalogRes.videos || []).filter((v) => {
+        const recItems = (relatedRecRes?.items || []).filter((v) => {
           if (v.id === id) return false;
-          if (isKids && !KIDS_ALLOWED_RATINGS.has(v.maturityRating || 'U/A 13+')) return false;
+          if (isKidsProfile && !KIDS_ALLOWED_RATINGS.has(v.maturityRating || 'U/A 13+')) return false;
           return true;
         });
 
-        // Prioritize same category or overlapping tags first
-        candidates.sort((a, b) => {
-          const aCat = fetchedVideo?.categoryId && a.categoryId === fetchedVideo.categoryId ? 10 : 0;
-          const bCat = fetchedVideo?.categoryId && b.categoryId === fetchedVideo.categoryId ? 10 : 0;
-          const aTagMatches = (a.tags || []).filter((t) => videoTags.has(t.toLowerCase())).length;
-          const bTagMatches = (b.tags || []).filter((t) => videoTags.has(t.toLowerCase())).length;
-          return bCat + bTagMatches - (aCat + aTagMatches);
-        });
-        setRelatedVideos(candidates);
+        if (recItems.length > 0) {
+          setRelatedVideos(recItems);
+        } else {
+          // Fallback to catalog query only if engagement recommendation engine returned empty
+          const catalogRes = await videoService
+            .getVideos(1, 12, '', '', { publishedOnly: true })
+            .catch(() => ({ videos: [] }));
+          if (cancelled) return;
+          const videoTags = new Set((fetchedVideo?.tags || []).map((t) => t.toLowerCase()));
+          const candidates = (catalogRes.videos || []).filter((v) => {
+            if (v.id === id) return false;
+            if (isKidsProfile && !KIDS_ALLOWED_RATINGS.has(v.maturityRating || 'U/A 13+')) return false;
+            return true;
+          });
+
+          candidates.sort((a, b) => {
+            const aCat = fetchedVideo?.categoryId && a.categoryId === fetchedVideo.categoryId ? 10 : 0;
+            const bCat = fetchedVideo?.categoryId && b.categoryId === fetchedVideo.categoryId ? 10 : 0;
+            const aTagMatches = (a.tags || []).filter((t) => videoTags.has(t.toLowerCase())).length;
+            const bTagMatches = (b.tags || []).filter((t) => videoTags.has(t.toLowerCase())).length;
+            return bCat + bTagMatches - (aCat + aTagMatches);
+          });
+          setRelatedVideos(candidates);
+        }
 
         if (reactionsRes?.success) {
           setReactionCounts(reactionsRes.counts || {});
@@ -93,14 +111,17 @@ export const WatchPage: React.FC = () => {
           setTotalReactions(reactionsRes.total || 0);
         }
       } catch (err) {
-        console.error('Error loading video', err);
+        if (!cancelled) console.error('Error loading video', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchVideoAndEngagement();
-  }, [id, viewerProfileId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [id, viewerProfileId, isKidsProfile]);
 
   // Ordered Series Episodes & Next Episode calculation (computed safely before any early returns)
   const seriesEpisodes = (video?.series?.episodes || []).slice().sort((a, b) => {
@@ -274,7 +295,16 @@ export const WatchPage: React.FC = () => {
             title={video.title}
             categoryName={playerCategoryLabel}
             posterUrl={video.backdropUrl || video.thumbnailUrl || undefined}
+            externalSubtitles={Array.isArray(video.externalSubtitles) ? video.externalSubtitles : []}
             isEncrypted={Boolean(video.isEncrypted)}
+            introStartSec={video.introStartSec}
+            introEndSec={video.introEndSec}
+            creditsStartSec={video.creditsStartSec}
+            onCreditsReached={() => {
+              if (nextEpisode && upNextCountdown === null) {
+                setUpNextCountdown(5);
+              }
+            }}
             onBack={() => navigate(-1)}
             onEnded={() => {
               if (nextEpisode) setUpNextCountdown(5);

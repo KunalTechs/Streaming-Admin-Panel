@@ -10,7 +10,11 @@ import {
   createProfile,
   updateProfile,
   deleteProfile,
+  verifyProfilePin,
   getAdminConsumerOverview,
+  getAdminConsumerUsers,
+  updateConsumerStatus,
+  forceLogoutConsumer,
 } from "../controllers/userAuthController.js";
 import { verifyUserToken } from "../middleware/verifyUserToken.js";
 
@@ -30,10 +34,14 @@ router.get("/me", verifyUserToken, getMe);
 router.post("/profile", verifyUserToken, createProfile);
 router.post("/profiles/create", verifyUserToken, createProfile);
 router.put("/profiles/update/:profileId", verifyUserToken, updateProfile);
+router.post("/profiles/:profileId/verify-pin", verifyUserToken, verifyProfilePin);
 router.delete("/profile/:profileId", verifyUserToken, deleteProfile);
 router.delete("/profiles/delete/:profileId", verifyUserToken, deleteProfile);
 
-// Admin Studio Overview Endpoint (verifies Admin JWT internally)
+// Admin Studio Overview & Moderation Endpoints (verify Admin JWT internally)
 router.get("/admin/overview", getAdminConsumerOverview);
+router.get("/admin/users", getAdminConsumerUsers);
+router.patch("/admin/users/:userId/status", updateConsumerStatus);
+router.post("/admin/users/:userId/logout-all", forceLogoutConsumer);
 
 export default router;

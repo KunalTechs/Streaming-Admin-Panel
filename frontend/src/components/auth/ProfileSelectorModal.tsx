@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Plus, User, Check, Trash2, ShieldAlert } from 'lucide-react';
+import { X, Plus, Lock, Check, Trash2, ShieldAlert } from 'lucide-react';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
 import { userAuthService } from '../../services/userAuth.service';
 import { UserProfile } from '../../types/userAuth.types';
@@ -23,14 +23,47 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
   const [newProfileName, setNewProfileName] = useState('');
   const [selectedAvatar, setSelectedAvatar] = useState(AVATAR_OPTIONS[0]);
   const [isKids, setIsKids] = useState(false);
+  const [newPinCode, setNewPinCode] = useState('');
+  const [pinTargetProfile, setPinTargetProfile] = useState<UserProfile | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [verifyingPin, setVerifyingPin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen || !user) return null;
 
   const handleSelectProfile = (profile: UserProfile) => {
+    if (activeProfile?.isKids && !profile.isKids && profile.hasPin) {
+      setPinTargetProfile(profile);
+      setPinInput('');
+      setPinError(null);
+      return;
+    }
     setActiveProfile(profile);
     onClose();
+  };
+
+  const handleVerifyPinSwitch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinTargetProfile || !pinInput.trim()) return;
+    setVerifyingPin(true);
+    setPinError(null);
+    try {
+      const res = await userAuthService.verifyProfilePin(pinTargetProfile._id, pinInput.trim());
+      if (res.verified) {
+        setActiveProfile(pinTargetProfile);
+        setPinTargetProfile(null);
+        setPinInput('');
+        onClose();
+      } else {
+        setPinError(res.message || 'Incorrect Profile PIN');
+      }
+    } catch (err: any) {
+      setPinError(err.response?.data?.message || 'Incorrect Profile PIN');
+    } finally {
+      setVerifyingPin(false);
+    }
   };
 
   const handleCreateProfile = async (e: React.FormEvent) => {
@@ -40,13 +73,19 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
     setLoading(true);
     setError(null);
     try {
-      const res = await userAuthService.createProfile(newProfileName.trim(), selectedAvatar, isKids);
+      const res = await userAuthService.createProfile(
+        newProfileName.trim(),
+        selectedAvatar,
+        isKids,
+        !isKids && newPinCode.trim() ? newPinCode.trim() : undefined
+      );
       if (res.success && res.profiles) {
         setProfiles(res.profiles);
         const created = res.profiles[res.profiles.length - 1];
         if (created) setActiveProfile(created);
         setIsAdding(false);
         setNewProfileName('');
+        setNewPinCode('');
         onClose();
       } else {
         setError('Failed to create profile');
@@ -87,7 +126,53 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
           <X className="w-5 h-5" />
         </button>
 
-        {!isAdding ? (
+        {pinTargetProfile ? (
+          <div className="max-w-sm mx-auto py-4 space-y-5 text-center">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div>
+              <h2 className="text-xl font-display font-bold text-white">Parental PIN Required</h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Enter the PIN for <span className="text-white font-semibold">{pinTargetProfile.name}</span> to exit Kids Safe Mode
+              </p>
+            </div>
+            {pinError && (
+              <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">
+                {pinError}
+              </div>
+            )}
+            <form onSubmit={handleVerifyPinSwitch} className="space-y-4">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                required
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+                placeholder="4-6 digit PIN"
+                className="w-full glass-input rounded-xl px-4 py-3 text-center text-lg tracking-[0.4em] text-white focus:border-indigo-500"
+              />
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPinTargetProfile(null)}
+                  className="flex-1 py-2.5 rounded-xl glass-panel hover:bg-white/10 text-slate-300 text-sm font-semibold border border-white/10 transition"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyingPin}
+                  className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold shadow-lg transition disabled:opacity-50"
+                >
+                  {verifyingPin ? 'Checking...' : 'Unlock Profile'}
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : !isAdding ? (
           <div>
             <div className="text-center mb-8">
               <h2 className="text-3xl font-extrabold font-display text-white tracking-tight">Who's Watching?</h2>
@@ -213,6 +298,23 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
                   Kids Profile (Safe catalog & simplified experience)
                 </label>
               </div>
+
+              {!isKids && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Parental Lock PIN (Optional, 4–6 digits)
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={newPinCode}
+                    onChange={(e) => setNewPinCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Set PIN to lock Kids Safe Mode exit"
+                    className="w-full glass-input rounded-xl px-4 py-2.5 text-sm text-white focus:border-indigo-500"
+                  />
+                </div>
+              )}
 
               <div className="flex gap-3 pt-2">
                 <button
