@@ -1,501 +1,476 @@
-# 📹 Video Streaming Admin Panel - Microservices Architecture
+# ⚡ Velorix — Distributed OTT Streaming Platform & Isolated Operations Studio
 
-An event-driven, high-performance, enterprise-grade **Video Streaming Admin Panel & Backend Platform** built with **Node.js, Express, Apache Kafka (KRaft), Elasticsearch, Redis, MySQL, MongoDB, AWS S3**, and **FFmpeg HLS Transcoding**.
+Velorix is an enterprise-styled, event-driven video streaming platform engineered with a **Database-per-Service Microservices Architecture** and **strict portal isolation** between the **Consumer Streaming Portal (`:3001`)** and the **Internal Admin Operations Studio (`:3002`)** — matching how real OTT platforms (Netflix, JioHotstar, Prime Video) separate public playback from internal studio operations.
+
+It combines **direct-to-S3 presigned multi-GB ingestion**, a **Transactional Outbox -> Apache Kafka (KRaft)** event backbone, **4-tier Adaptive Bitrate (ABR) FFmpeg transcoding** (`360p/480p/720p/1080p` + multi-audio + WebVTT subtitles + trick-play scrubbing sprite sheets + HMAC **AES-128 DRM**), **L1+L2 Redis singleflight caching & instant JWT revocation**, an **Nginx Edge CDN cache (`:8080`)**, **2-stage personalized recommendations**, **Elasticsearch fuzzy search & autocomplete**, **k6 + FFmpeg + Opossum chaos benchmarks**, and a complete **LGTM observability stack** (**Loki, Grafana, Tempo, Prometheus**).
 
 ---
 
 ## 📑 Table of Contents
-- [✨ Key Features](#-key-features)
-- [🏗️ System Architecture](#️-system-architecture)
-- [🔄 API Flow & Event-Driven Workflows](#-api-flow--event-driven-workflows)
-- [🧩 Microservices Breakdown](#-microservices-breakdown)
-- [💻 Tech Stack & Dependencies](#-tech-stack--dependencies)
-- [⚙️ System Requirements](#️-system-requirements)
-- [🔐 Environment Configuration (.env)](#-environment-configuration-env)
-- [🚀 Quickstart & Setup Guide](#-quickstart--setup-guide)
-- [📡 API Gateway & Route Matrix](#-api-gateway--route-matrix)
+- [🏛️ Architectural Invariants & Capabilities](#️-architectural-invariants--capabilities)
+- [🧩 Microservices & Portal Port Registry](#-microservices--portal-port-registry)
+- [🏗️ System Architecture & Workflows](#️-system-architecture--workflows)
+  - [1. Direct-to-S3 Ingestion & Transactional Outbox](#1-direct-to-s3-ingestion--transactional-outbox)
+  - [2. Isolated ABR Transcoder, Scrubbing Sprites & AES-128 DRM](#2-isolated-abr-transcoder-scrubbing-sprites--aes-128-drm)
+  - [3. High-Throughput Playback, Screen Limits & Retention Funnels](#3-high-throughput-playback--screen-limits--retention-funnels)
+  - [4. Real-Time 2-Stage ML Recommendation Engine](#4-real-time-2-stage-ml-recommendation-engine)
+  - [5. Gateway Keep-Alive, Redis Service Registry & Opossum Circuit Breakers](#5-gateway-keep-alive-redis-service-registry--opossum-circuit-breakers)
+- [🔭 Observability & LGTM Telemetry Stack](#-observability--lgtm-telemetry-stack)
+- [🎨 Frontend Portals & Custom HLS Player](#-frontend-portals--custom-hls-player)
+- [📂 Repository Structure](#-repository-structure)
+- [⚙️ Prerequisites & Backing Infrastructure](#️-prerequisites--backing-infrastructure)
+- [🔐 Environment Variables Reference](#-environment-variables-reference)
+- [🚀 Quick Start & Launch Guide](#-quick-start--launch-guide)
+- [📡 Complete REST API Reference (via API Gateway `:4000`)](#-complete-rest-api-reference-via-api-gateway-4000)
 - [📬 Kafka Event Topics & Payload Schemas](#-kafka-event-topics--payload-schemas)
-- [🧪 Verification & Testing](#-verification--testing)
+- [🧪 Load Testing, Transcoder Benchmarks & Chaos Engineering](#-load-testing-transcoder-benchmarks--chaos-engineering)
+- [🛡️ Security, Identity & RBAC Matrix](#️-security-identity--rbac-matrix)
 
 ---
 
-## ✨ Key Features
+## 🏛️ Architectural Invariants & Capabilities
 
-- **🌐 Centralized API Gateway**: Reverse proxy with request routing, security headers (`Helmet`), CORS management, and centralized logging (`Morgan`).
-- **🛡️ Multi-Tenant Admin Authentication**: Role-Based Access Control (RBAC with `superadmin` and `admin`), JWT authentication, and secure `HttpOnly` refresh token rotation.
-- **🎬 Video Management & Presigned S3 Uploads**: Direct-to-S3 secure uploads via AWS S3 Presigned URLs or multipart HTTP upload handling.
-- **⚡ Adaptive HLS Video Transcoding**: Asynchronous background video processing worker using `FFmpeg` to transform raw videos into HLS (`.m3u8` playlists and `.ts` media segments) optimized for streaming.
-- **🔍 Real-Time Search Engine**: Instant search powered by **Elasticsearch** with real-time indexing driven by Kafka event streams and high-speed Redis caching.
-- **🗂️ Category Management System**: Hierarchical content classification with Redis caching (Master, Replica, Sentinel HA setup) and automated slug generation.
-- **📨 Event-Driven Communication**: Decoupled, asynchronous inter-service communication using **Apache Kafka** (KRaft mode).
-- **🧹 Automated Asset Lifecycle Sync**: Deleting a video automatically triggers background S3 file deletion, terminates active FFmpeg transcoding jobs, and purges Elasticsearch indices.
+```text
+┌───────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                 CORE ARCHITECTURAL INVARIANTS                                 │
+├───────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 1. Dual-Portal Isolation     : Separate Vite apps (:3001 Consumer vs :3002 Admin Studio) &    │
+│                                isolated JWT secrets (user-auth-service vs admin-auth-service).│
+│ 2. Zero Media Tunneling      : Multi-GB uploads & HLS streams bypass Node.js API memory via   │
+│                                presigned S3 URLs and Nginx Edge CDN (:8080) -> MinIO (:9000). │
+│ 3. Transactional Outbox      : Video metadata & OutboxEvent commit atomically in Prisma/MySQL │
+│                                before asynchronous dispatch to Apache Kafka (KRaft).          │
+│ 4. Two-Tier Stampede Guard   : L1 in-memory (3s) + L2 Redis versioned cache with singleflight │
+│                                deduplication & O(1) INCR invalidation (zero KEYS * scans).    │
+│ 5. Instant Redis Revocation  : Suspended accounts & force-logouts block active JWTs immediately│
+│                                in verifyUserToken / protect middleware via Redis MGET checks. │
+│ 6. Full LGTM Distributed Obs : Prometheus /metrics + Loki logs + OpenTelemetry -> Tempo traces│
+│                                propagated across HTTP -> Kafka -> BullMQ -> FFmpeg workers.   │
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
-## 🏗️ System Architecture
+## 🧩 Microservices & Portal Port Registry
 
-The project adopts a decoupled **Event-Driven Microservices Architecture**. All external HTTP requests pass through the **API Gateway**, which routes requests to individual domain microservices. Asynchronous operations and cross-service synchronization are handled seamlessly over **Apache Kafka**.
+| Service / App | Port | Primary Datastore(s) | Core Responsibilities | Health / Metrics |
+|---|---:|---|---|---|
+| **api-gateway** | `4000` | Redis (Sentinel/Master) | Reverse proxy with shared HTTP Keep-Alive socket pool (`256` max sockets), `X-Correlation-ID` & `X-Trace-Id`, tiered Redis rate limiters, dynamic Redis Service Registry, and Opossum circuit breakers | `/api/health`, `/api/health/deep`, `/metrics` |
+| **admin-auth-service** | `4001` | MongoDB + Redis | Staff RBAC (`admin` / `superadmin`), JWT + refresh rotation, Kafka audit log consumer, cached `protect` middleware, instant Redis revocation | `/health`, `/metrics` |
+| **video-service** | `4002` | MySQL (`3307`) + Redis | Movies, Web Series/Seasons/Episodes, Editorial Collections, Hero Spotlight ordering, scheduled publishing (`DRAFT`/`SCHEDULED`/`PUBLISHED`), Transactional Outbox publisher, L1+L2 Redis cache, `HINCRBY` view buffer, SSE transcode stream, AES-128 `/hls-key` | `/metrics` |
+| **category-service** | `4003` | MySQL (`3308`) + Redis | Hierarchical content genres/categories, Redis HA caching, Kafka `category-events` producer | `/metrics` |
+| **file-service** | `4004` | MinIO S3 + Redis | Direct presigned single & multipart S3 upload URLs, Edge signed HLS URLs (`/signed-url`), storage audit (`/list`, `/objects`), subtitle streaming, Kafka deletion cleanup | `/metrics` |
+| **search-service** | `4005` | Elasticsearch + Redis | Multi-field fuzzy search, Edge autocomplete (`/suggest`), O(1) versioned Redis search cache, Kafka sync consumer | `/metrics` |
+| **engagement-service** | `4006` | MySQL (`3307`) + Redis + Kafka | 5s playback heartbeats, resume continuity (`30d` TTL), Continue Watching, Watchlist, Emoji Reactions (`matchPercent`), 2-Stage Personalized Recommendations, First-Party Retention Funnels (`25%/50%/75%/90%`) | `/metrics` |
+| **user-auth-service** | `4007` | MongoDB + Redis | Consumer signup/login, silent refresh token rotation, multi-profile households (`Adult` + `Kids Safe Mode` + PIN verification), cached `/me`, admin subscriber moderation, instant Redis suspension/logout guard | `/metrics` |
+| **playback-session-service** | `4008` | Redis | Concurrent screen enforcement per account, Redis TTL screen locks (`/start`, `/heartbeat`, `/end`), live stream termination in Admin Studio | `/metrics` |
+| **transcoder-worker** | `9100` | Redis (BullMQ) + MinIO + Scratch FS | Consumes `VIDEO_UPLOADED`, FFprobe checks, parallel 4-tier ABR FFmpeg HLS + multi-audio/subtitles + `10×10` scrubbing sprite sheets + HMAC AES-128 DRM, Redis Pub/Sub `%` stream, DLQ routing | `http://localhost:9100/metrics` |
+| **nginx-edge-cdn** | `8080` | Local SSD Cache -> MinIO | Edge cache (`5s` `.m3u8`, `365d` immutable `.ts`/`.vtt`/sprites), `proxy_cache_lock`, burst rate limits, optional `secure_link` enforcement, CORS headers | `http://localhost:8080/health` |
+| **Consumer Portal** | `3001` | Browser Storage | Isolated viewer web app (`vite --port 3001`) | `http://localhost:3001` |
+| **Admin Operations Studio** | `3002` | Browser Storage | Isolated internal studio (`vite --mode admin --port 3002`) | `http://localhost:3002` |
+
+---
+
+## 🏗️ System Architecture & Workflows
 
 ```mermaid
 graph TD
-    Client[📱 Client / Admin Panel Frontend] -->|HTTP / REST| Gateway[🌐 API Gateway :5000]
+    Viewer["📺 Consumer Portal (:3001)"] -->|REST APIs| Gateway["🌐 API Gateway (:4000)\nKeep-Alive + Rate Limit + Registry + Opossum"]
+    Admin["🛠️ Admin Operations Studio (:3002)"] -->|Admin APIs + SSE| Gateway
+    Viewer -->|HLS .m3u8 / .ts / sprites| EdgeCDN["🚀 Nginx Edge CDN (:8080)"]
+    EdgeCDN -->|Cache Miss| MinIO["🪣 MinIO Object Storage (:9000)"]
 
-    subgraph "Domain Microservices"
-        Gateway -->|/api/auth| AuthSvc[🔐 Admin Auth Service :5001]
-        Gateway -->|/api/videos| VideoSvc[📹 Video Service :5002]
-        Gateway -->|/api/categories| CatSvc[🗂️ Category Service :5003]
-        FileSvc[📁 File Service :5004]
-        SearchSvc[🔍 Search Service :5005]
-        Transcoder[🎬 Transcoder Worker]
+    subgraph "Microservices Mesh"
+        Gateway --> AdminAuth["🔐 Admin Auth (:4001)"]
+        Gateway --> VideoSvc["🎬 Video Service (:4002)"]
+        Gateway --> CategorySvc["🗂️ Category Service (:4003)"]
+        Gateway --> FileSvc["📁 File Service (:4004)"]
+        Gateway --> SearchSvc["🔍 Search Service (:4005)"]
+        Gateway --> EngagementSvc["📊 Engagement & Recs (:4006)"]
+        Gateway --> UserAuth["👤 User Auth & Profiles (:4007)"]
+        Gateway --> SessionSvc["📱 Playback Sessions (:4008)"]
+        Transcoder["⚙️ Transcoder Worker (:9100)"]
     end
 
-    subgraph "Databases & Storage"
-        AuthSvc --> Mongo[(🍃 MongoDB)]
-        VideoSvc --> MySQL_Video[(🐬 MySQL Video DB)]
-        CatSvc --> MySQL_Cat[(🐬 MySQL Category DB)]
-        CatSvc --> Redis[(⚡ Redis Cache HA)]
-        SearchSvc --> ES[(🔎 Elasticsearch 8.x)]
-        FileSvc --> S3[☁️ AWS S3 Bucket]
-        Transcoder --> S3
+    subgraph "Data & Event Backbone"
+        Kafka[["📡 Apache Kafka KRaft (:9092)"]]
+        Redis[("⚡ Redis Master/Replica/Sentinel (:6379/:26379)")]
+        MySQL[("🐬 MySQL Video (:3307) & Category (:3308)")]
+        Mongo[("🍃 MongoDB Auth Stores")]
+        ES[("🔎 Elasticsearch (:9200)")]
     end
 
-    subgraph "Event Bus (Message Broker)"
-        Kafka[[📡 Apache Kafka KRaft]]
-    end
-
-    %% Event Streams
-    VideoSvc -- "Produces: video-events" --> Kafka
-    CatSvc -- "Produces: category-events" --> Kafka
-    Transcoder -- "Produces/Consumes: video-events" --> Kafka
-    Kafka -- "Consumes: video-events" --> FileSvc
-    Kafka -- "Consumes: video & category events" --> SearchSvc
+    VideoSvc --> MySQL
+    VideoSvc --> Redis
+    VideoSvc --> Kafka
+    EngagementSvc --> MySQL
+    EngagementSvc --> Redis
+    EngagementSvc --> Kafka
+    CategorySvc --> MySQL
+    CategorySvc --> Redis
+    SearchSvc --> ES
+    SearchSvc --> Redis
+    Kafka <--> Transcoder
+    Kafka --> SearchSvc
+    Kafka --> FileSvc
+    Transcoder --> MinIO
+    FileSvc --> MinIO
+    UserAuth --> Mongo
+    UserAuth --> Redis
+    AdminAuth --> Mongo
+    AdminAuth --> Redis
+    SessionSvc --> Redis
 ```
 
----
-
-## 🔄 API Flow & Event-Driven Workflows
-
-### 1. Video Upload & HLS Transcoding Flow
+### 1. Direct-to-S3 Ingestion & Transactional Outbox
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Admin
-    participant Gateway as API Gateway
-    participant VideoSvc as Video Service
+    actor Studio as Admin Studio (:3002)
+    participant FileSvc as File Service (:4004)
+    participant S3 as MinIO / S3 (:9000)
+    participant VideoSvc as Video Service (:4002)
+    participant DB as MySQL + OutboxEvent
     participant Kafka as Kafka (video-events)
-    participant Worker as Transcoder Worker
-    participant S3 as AWS S3 / CloudFront
-    participant Search as Search Service
 
-    Admin->>Gateway: POST /api/videos/upload (video file + metadata)
-    Gateway->>VideoSvc: Proxy Upload Request
-    VideoSvc->>S3: Upload raw video file
-    VideoSvc->>VideoSvc: Save record in MySQL (Status: PENDING)
-    VideoSvc->>Kafka: Publish event: VIDEO_UPLOADED { videoId, fileKey }
-    VideoSvc-->>Admin: Return HTTP 201 (Video queued for processing)
-
-    par Asynchronous Processing
-        Kafka->>Worker: Consume VIDEO_UPLOADED
-        Worker->>S3: Download raw video
-        Worker->>Worker: Execute FFmpeg (Transcode to HLS .m3u8 & .ts)
-        Worker->>S3: Upload HLS playlists & segments
-        Worker->>VideoSvc: Update DB Status to READY & set hlsUrl
-        Worker->>Kafka: Publish event: TRANSCODING_COMPLETE
-    and Search Index Sync
-        Kafka->>Search: Consume VIDEO_UPLOADED
-        Search->>Search: Index document in Elasticsearch & invalidate Redis search cache
-    end
+    Studio->>FileSvc: POST /api/files/generate-presigned-url (or multipart)
+    FileSvc-->>Studio: Returns S3 Presigned PUT URL + fileKey
+    Studio->>S3: Direct Binary Chunked PUT (Zero API Memory Tunneling)
+    Studio->>VideoSvc: POST /api/videos/upload (metadata, introStartSec, creditsStartSec)
+    VideoSvc->>DB: Atomic Transaction: INSERT Video (PENDING) + OutboxEvent (VIDEO_UPLOADED)
+    VideoSvc-->>Studio: HTTP 201 + Live SSE TranscodeProgress stream
+    VideoSvc->>Kafka: Outbox Poller (3s) publishes VIDEO_UPLOADED + W3C traceparent
 ```
 
-### 2. Video Deletion & Cascade Clean-up Flow
+### 2. Isolated ABR Transcoder, Scrubbing Sprites & AES-128 DRM
+1. `transcoder-worker` consumes `VIDEO_UPLOADED` from Kafka (`SET NX` Redis idempotency lock prevents duplicate runs) and queues a BullMQ job on `transcode-video-queue`.
+2. `video.worker.ts` downloads raw media to isolated local scratch storage (`/tmp` / OS temp, guaranteed cleanup in `finally`), probes tracks via `FFprobe`, and runs `transcodeHLS`:
+   - **4-Tier ABR Video Matrix:** `360p (800k)`, `480p (1400k)`, `720p (2800k)`, `1080p (5000k)` (`libx264`, `-preset veryfast`, `10s` HLS chunks).
+   - **Multi-Audio & Subtitles:** Packages each embedded audio stream (`audio_0.m3u8`, etc.) and embedded/external `.srt`/`.vtt` files into WebVTT playlists.
+   - **HMAC AES-128 Encryption:** Derives deterministic 16-byte keys via `HMAC-SHA256(HLS_DRM_SECRET, videoId)` (`-hls_key_info_file` pointing to `/api/videos/hls-key/:videoId`), removing local `enc.key`/`enc.keyinfo` files before uploading to MinIO so raw keys are never stored in S3.
+   - **Trick-Play Scrubbing Sprites:** Generates `10×10` JPEG sprite sheets (`160×90` tiles) and `thumbnails.vtt` (`#xywh=x,y,w,h` cues) for Netflix-style seekbar frame previews.
+   - **Live Telemetry:** Publishes `%` progress over Redis Pub/Sub `transcode-progress` -> SSE stream in Admin Studio.
+3. Emits `TRANSCODING_FINISHED` -> `video-service` updates status to `READY`, bumps `video:cache:version`, and `search-service` updates Elasticsearch (`status: READY`).
+
+### 3. High-Throughput Playback, Screen Limits & Retention Funnels
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Admin
-    participant VideoSvc as Video Service
-    participant Kafka as Kafka (video-events)
-    participant Worker as Transcoder Worker
-    participant FileSvc as File Service
-    participant S3 as AWS S3
-    participant Search as Search Service
+    actor Viewer as Consumer Portal (:3001)
+    participant Session as Playback Session (:4008)
+    participant Engage as Engagement Service (:4006)
+    participant Redis as Redis HA (:6379)
+    participant MySQL as MySQL (:3307)
+    participant Kafka as Kafka (playback-heartbeats)
 
-    Admin->>VideoSvc: DELETE /api/videos/:id
-    VideoSvc->>VideoSvc: Delete video from MySQL DB
-    VideoSvc->>Kafka: Publish event: VIDEO_DELETED { videoId, fileKey, thumbnailKey }
-
-    par Active Job Termination
-        Kafka->>Worker: Consume VIDEO_DELETED
-        Worker->>Worker: Kill running FFmpeg process (SIGKILL) if active
-    and S3 Storage Cleanup
-        Kafka->>FileSvc: Consume VIDEO_DELETED
-        FileSvc->>S3: Delete raw file, HLS folder & thumbnails
-    and Search Index Removal
-        Kafka->>Search: Consume VIDEO_DELETED
-        Search->>Search: Delete document from Elasticsearch index & clear search cache
+    Viewer->>Session: POST /api/sessions/start (Enforce max concurrent screens)
+    Viewer->>Engage: GET /api/engagement/resume/:profileId/:videoId (Redis -> MySQL fallback)
+    loop Every 4-5s During Playback
+        Viewer->>Engage: POST /api/engagement/progress (seconds, durationSeconds)
+        Engage->>Redis: SET user:{profileId}:resume:{videoId} (EX 30 days)
+        Engage->>MySQL: Async UPSERT video_progress
+        Engage->>Kafka: Emit playback-heartbeats
     end
+    Note over Engage,MySQL: Admin /api/engagement/analytics computes Start -> 25% -> 50% -> 75% -> 90%+ Retention Funnels
+```
+
+### 4. Real-Time 2-Stage ML Recommendation Engine
+- **Affinity Signals (`Redis ZSET` `user:{profileId}:affinities` + `video:{id}:cowatch`):**
+  - Watchlist save: `+2` | Positive Emoji (`🔥❤️🤯😂👏`): `+3` | Negative Emoji (`😢😐👎` / `-2`) | Debounced Playback Heartbeat (`60s` lock): `+1` | Completion (`>=90%`): `+3` + `cowatch` link | Early Bounce (`10s–30s`): `-1.5` penalty.
+- **2-Stage Retrieval & Ranking (`GET /api/engagement/recommendations/:profileId`):**
+  - **Stage 1 (Candidates):** Fetches live published `READY` titles excluding `user:{profileId}:seen_videos` (falls back to trending cold-start when new).
+  - **Stage 2 (Scoring & Diversity):** Computes `IDF-normalized cosine tag affinity * 0.45 + ln(1 + views) * 0.25 + exp(-0.015 * daysSincePublish) * 0.30`, then applies an **MMR Diversity Re-Ranking Pass** so genre/series rails stay varied.
+
+### 5. Gateway Keep-Alive, Redis Service Registry & Opossum Circuit Breakers
+- `api-gateway` shares one `http.Agent({ keepAlive: true, maxSockets: 256, maxFreeSockets: 64 })` across all 8 downstream proxy targets.
+- `serviceRegistry.ts` health-probes services every `10s`, persists active endpoints in Redis (`registry:services:<name>`, 30s TTL), and resolves proxy destinations dynamically via `resolveServiceTarget`.
+- `circuitBreaker.ts` + `/api/resilience/probe` wrap upstream requests in **Opossum** (`CLOSED -> OPEN` fallback `HTTP 200` -> `HALF_OPEN -> CLOSED`), while `engagement-service` wraps internal `video-service` calls in fast-fail circuit protection.
+
+---
+
+## 🔭 Observability & LGTM Telemetry Stack
+
+Every service exports `/metrics` (`Prometheus`) and OpenTelemetry traces (`Tempo`), alongside centralized logs (`Loki`/`Promtail`) visualized in **Grafana (`http://localhost:3000`, `admin`/`admin`)**:
+
+```text
+[ Incoming HTTP Request ]
+          │  (X-Correlation-ID + W3C traceparent injected)
+          ▼
+[ API Gateway (:4000) ] ──► [ Microservices (:4001–:4008) ] ──► [ Kafka ] ──► [ Transcoder (:9100) ]
+          │                              │                                             │
+          ├── /metrics ──────────────────┴──► [ Prometheus (:9090, 10s scrape) ] ──────┤
+          ├── OTLP HTTP (:4318) ────────────► [ Grafana Tempo (:3200) ] ───────────────┼──► [ Grafana (:3000) ]
+          └── ./logs/*.log ──► [ Promtail ] ► [ Loki (:3100, traceId <-> logs link) ] ─┘
 ```
 
 ---
 
-## 🧩 Microservices Breakdown
+## 🎨 Frontend Portals & Custom HLS Player
 
-| Service Name | Primary Responsibilities | Database / Cache | Communication Protocols |
-| :--- | :--- | :--- | :--- |
-| **`api-gateway`** | Single entry point, routing, HTTP security (`helmet`), CORS configuration, logging. | N/A | HTTP / REST |
-| **`admin-auth-service`** | Admin registration, login, JWT token issue/refresh, RBAC roles (`superadmin`, `admin`). | MongoDB (Mongoose) | HTTP / REST, Kafka Producer |
-| **`video-service`** | Video metadata CRUD, status tracking (`PENDING`, `PROCESSING`, `READY`, `FAILED`). | MySQL (Prisma ORM) | HTTP / REST, Kafka Producer |
-| **`category-service`** | Managing video categories, auto slug creation, Redis caching. | MySQL (Prisma ORM) + Redis | HTTP / REST, Kafka Producer |
-| **`file-service`** | AWS S3 Presigned URL generation for secure uploads & automated S3 deletion worker. | AWS S3 | HTTP / REST, Kafka Consumer |
-| **`transcoder-worker`** | Offline background HLS segment transcode worker using `FFmpeg`. | AWS S3 / Temp Disk | Kafka Consumer & Producer |
-| **`search-service`** | Full-text video and category search engine with query rate limiting. | Elasticsearch 8.x + Redis | HTTP / REST, Kafka Consumer |
+- **Consumer Streaming Portal (`http://localhost:3001`):**
+  - Hero Spotlight banner carousel, Top 10 rail, Continue Watching rail, Personalized Recommendations, Dynamic Editorial Collections, Movies, Series (Seasons & Episodes), Instant Search, MyList Watchlist, Profile Switcher (`Kids Safe Mode` rating cap `U`/`U/A 7+`/`U/A 13+` + **Parental PIN Lock** when switching from Kids -> PIN-protected Adult profiles), and Emoji Reactions (`Match %`).
+  - **`HlsPlayer.tsx` Engine:** Dynamic quality switcher, multi-audio & subtitle tracks, **Sprite Sheet hover frame preview**, **Skip Intro ->** (`introStartSec`–`introEndSec`), **Up Next** episode auto-countdown (`creditsStartSec`), **ABR bandwidth memory** (`velorix_abr_bw_bps` in `localStorage`), encrypted HLS key credentials (`withCredentials`), Theater Stage, Picture-in-Picture, and full keyboard shortcuts (`Space`/`K`, `F`, `M`, `C`, `J`/`L`/Arrows).
+- **Admin Operations Studio (`http://localhost:3002`):**
+  - Operations Dashboard + Deep Infrastructure Health & Latency widget, Video & Series Catalog manager (live SSE **TranscodeProgress** bars, post-upload subtitle & asset swapping, Skip Intro/Credits inputs, S3 storage inspection & bulk cleanup), Home Merchandising & Hero Slide Ordering + Scheduled Collections, Engagement & **First-Party Retention Funnels** + CSV export + Live Screen Termination, Subscriber Moderation (suspend/activate/force-logout all devices), Categories, and Admin RBAC + Kafka Audit Logs.
 
 ---
 
-## 💻 Tech Stack & Dependencies
+## 📂 Repository Structure
 
-- **Runtime Environment**: Node.js (v18+ ESM modules)
-- **Framework**: Express.js (v5)
-- **Message Broker**: Apache Kafka (KRaft mode via `kafkajs`)
-- **Databases**:
-  - **MongoDB**: Document database for Admin Auth credentials & sessions.
-  - **MySQL**: Relational storage for Videos and Categories (managed via **Prisma ORM**).
-  - **Elasticsearch 8.x**: Full-text, high-speed search index engine.
-  - **Redis Stack & Sentinel**: High-Availability (HA) cache layer (Master-Replica-Sentinel setup).
-- **Object Storage & CDN**: AWS S3 & CloudFront CDN
-- **Media Processing**: `fluent-ffmpeg` & `FFmpeg` binary
-- **Security & Validation**: JWT (`jsonwebtoken`), `bcrypt`, `helmet`, `cors`, `zod`, `express-rate-limit`
-
----
-
-## ⚙️ System Requirements
-
-Before running the application, make sure your machine meets the following prerequisites:
-
-1. **Node.js**: `v18.0.0` or higher
-2. **Package Manager**: `npm` (v9+) or `yarn`
-3. **Docker & Docker Compose**: Docker Engine `v24+` and Docker Compose `v2+`
-4. **FFmpeg**: Required on the system PATH if running `transcoder-worker` outside Docker (`ffmpeg -version`).
-5. **AWS S3 Credentials**: An AWS S3 bucket configured for public/presigned access and CORS enabled.
-
----
-
-## 🔐 Environment Configuration (.env)
-
-### 1. Root Directory Environment (`.env`)
-Create a `.env` file in the root project directory for `docker-compose.yml`:
-
-```env
-# Kafka Configuration
-KAFKA_IMAGE=apache/kafka:latest
-KAFKA_PORT=9092
-KAFKA_CONTROLLER_PORT=9093
-KAFKA_NODE_ID=1
-KAFKA_NUM_PARTITIONS=3
-
-# MySQL Configuration
-MYSQL_IMAGE=mysql:8.0
-MYSQL_ROOT_PASSWORD=rootpassword
-MYSQL_DATABASE_VIDEO=video_service_db
-MYSQL_USER=kunal
-MYSQL_PASSWORD=kunal123
-MYSQL_VIDEO_EXTERNAL_PORT=3307
-
-MYSQL_DATABASE_CATEGORY=category_db
-MYSQL_CATEGORY_EXTERNAL_PORT=3308
-
-# Redis Configuration
-REDIS_IMAGE=redis/redis-stack:latest
-REDIS_SENTINEL_IMAGE=bitnami/redis-sentinel:latest
-REDIS_PORT=6379
-REDIS_SENTINEL_PORT=26379
-
-# ElasticSearch Configuration
-ELASTICSEARCH_IMAGE=docker.elastic.co/elasticsearch/elasticsearch:8.10.0
-ELASTICSEARCH_PORT=9200
-```
-
-### 2. Microservice Environment Variables
-Each microservice inside `backend/<service-name>` requires its own `.env` file:
-
-#### `backend/api-gateway/.env`
-```env
-PORT=5000
-ADMIN_AUTH_SERVICE=http://localhost:5001
-VIDEO_SERVICE=http://localhost:5002
-CATEGORY_SERVICE=http://localhost:5003
-```
-
-#### `backend/admin-auth-service/.env`
-```env
-PORT=5001
-MONGODB_URI=mongodb://localhost:27017/admin_auth_db
-JWT_ACCESS_SECRET=your_super_secret_access_key
-JWT_REFRESH_SECRET=your_super_secret_refresh_key
-KAFKA_BROKERS=localhost:9092
-INITIAL_ADMIN_EMAIL=admin@example.com
-INITIAL_ADMIN_PASSWORD=SuperAdminPassword123!
-```
-
-#### `backend/video-service/.env`
-```env
-PORT=5002
-DATABASE_URL="mysql://kunal:kunal123@localhost:3307/video_service_db"
-JWT_SECRET=your_super_secret_access_key
-KAFKA_BROKERS=localhost:9092
-```
-
-#### `backend/category-service/.env`
-```env
-PORT=5003
-DATABASE_URL="mysql://kunal:kunal123@localhost:3308/category_db"
-REDIS_HOST=localhost
-REDIS_PORT=6379
-JWT_SECRET=your_super_secret_access_key
-KAFKA_BROKERS=localhost:9092
-```
-
-#### `backend/file-service/.env`
-```env
-PORT=5004
-AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=your_aws_access_key
-AWS_SECRET_ACCESS_KEY=your_aws_secret_key
-AWS_S3_BUCKET_NAME=your-streaming-bucket-name
-JWT_SECRET=your_super_secret_access_key
-KAFKA_BROKERS=localhost:9092
-```
-
-#### `backend/transcoder-worker/.env`
-```env
-KAFKA_BROKERS=localhost:9092
-AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=your_aws_access_key
-AWS_SECRET_ACCESS_KEY=your_aws_secret_key
-AWS_S3_BUCKET_NAME=your-streaming-bucket-name
-CLOUDFRONT_URL=https://d1111111111111.cloudfront.net
-```
-
-#### `backend/search-service/.env`
-```env
-PORT=5005
-ELASTICSEARCH_NODE=http://localhost:9200
-REDIS_HOST=localhost
-REDIS_PORT=6379
-JWT_SECRET=your_super_secret_access_key
-KAFKA_BROKERS=localhost:9092
+```text
+Streaming Admin Panel/
+├── backend/
+│   ├── api-gateway/
+│   │   ├── index.ts                         # Keep-Alive proxy routes, correlation & OTel X-Trace-Id, resilience endpoints
+│   │   └── src/
+│   │       ├── config/serviceRegistry.ts    # Redis service discovery & Opossum breaker probe
+│   │       ├── config/tracing.ts            # OpenTelemetry OTLP exporter
+│   │       ├── controllers/health.controller.ts # Redis-cached /api/health/deep aggregator
+│   │       └── middleware/                  # rateLimiter.ts, circuitBreaker.ts, metrics.ts
+│   ├── admin-auth-service/src/              # config/(db,kafka,redis,tracing), controllers, middlewares, models, routes, events
+│   ├── user-auth-service/src/               # config/(kafka,redis,tracing), controllers/userAuthController.ts, middleware, models, routes
+│   ├── video-service/
+│   │   ├── prisma/schema.prisma             # Video, Series, Collection, CollectionItem, OutboxEvent, Admin
+│   │   └── src/                             # config/(redis,tracing), controllers/(video,series,merchandising), events, services/outbox, routes
+│   ├── category-service/src/                # prisma, config/(kafka,redis,tracing), controllers, events, routes
+│   ├── file-service/src/                    # config/(s3,kafka,tracing), controllers/s3.controller.ts, routes/s3.routes.ts, events
+│   ├── search-service/src/                  # config/(elasticsearch,redis,tracing), services/(indexing,search), events/search.consumer.ts
+│   ├── engagement-service/src/              # controllers/(engagement,watchlist,reaction,recommendation), config/(db,redis,kafka,tracing), events
+│   ├── playback-session-service/src/        # controllers/sessionController.ts, routes/sessionRoutes.ts, middleware/metrics.ts
+│   └── transcoder-worker/
+│       ├── scripts/transcoder-benchmark.ts  # Isolated 1080p ABR Concurrency=1 vs Concurrency=2 CPU benchmark
+│       └── src/                             # config/(s3,redis,kafka,tracing), events, services/(ffmpeg,s3,transcode.queue), workers/video.worker.ts
+├── frontend/src/
+│   ├── components/                          # auth/(UserAuthModal,ProfileSelectorModal), home/, layout/, player/HlsPlayer.tsx, upload/, health/, common/
+│   ├── pages/
+│   │   ├── user/                            # HomePage.tsx, SearchPage.tsx, WatchPage.tsx
+│   │   └── admin/                           # AdminDashboardPage, VideoManagementPage, AdminMerchandisingPage, AdminEngagementPage, CategoryManagementPage, AdminUsersPage, SystemHealthPage, AdminLoginPage
+│   ├── services/                            # api.client.ts, video, engagement, search, upload, category, session, userAuth, adminAuth, health
+│   ├── store/                               # Zustand stores (useAuthStore, useUserAuthStore, useCategoryStore, useWatchlistStore)
+│   └── types/                               # Strict TypeScript domain interfaces
+├── nginx/nginx.conf.template                # Edge CDN HLS proxy cache + burst limiter + secure_link checks
+├── observability/
+│   ├── prometheus/prometheus.yml            # 10s scrape config for all 10 microservices
+│   ├── grafana/provisioning/                # Prometheus, Loki & Tempo datasources (tracesToLogsV2) + velorix-overview dashboard
+│   ├── tempo/tempo-config.yml               # OTLP HTTP (:4318) & Query (:3200)
+│   ├── loki/loki-config.yml                 # Local TSDB log storage
+│   └── promtail/promtail-config.yml         # Scrapes ./logs/*.log
+├── load-tests/
+│   ├── catalog-search-load.js               # 250 VU k6 Home/Catalog/Search benchmark
+│   ├── playback-heartbeat-load.js           # 500 VU k6 Heartbeat + Recommendation benchmark
+│   ├── hls-media-load.js                    # 150 VU k6 live .m3u8 + 1080p .ts media delivery benchmark
+│   ├── chaos-resilience-test.ps1            # Registry + /metrics + live Opossum fault-injection drill
+│   └── README.md                            # Load & chaos operational guide
+├── docker-compose.yml                       # Kafka, MySQL (3307/3308), Redis Sentinel HA, Elasticsearch, MinIO, Nginx Edge (:8080)
+├── docker-compose.observability.yml         # Prometheus, Loki, Promtail, Tempo, Grafana
+├── start-services.js                        # Unified multi-service runner & structured log writer
+└── package.json                             # Root scripts (dev, dev:backend, start:user, start:admin, docker:up)
 ```
 
 ---
 
-## 🚀 Quickstart & Setup Guide
+## ⚙️ Prerequisites & Backing Infrastructure
 
-### Step 1: Clone Repository & Spin Up Infrastructure Services
-Start Apache Kafka, MySQL databases, Redis HA, and Elasticsearch using Docker Compose:
+- **Node.js** `v20+` / **npm** `v10+`
+- **Docker & Docker Compose**
+- **FFmpeg & FFprobe** installed locally on `PATH`
+- **k6** *(optional, for load testing)*
 
-```bash
-# Start all containers in detached mode
-docker-compose up -d
-```
-
-Verify containers are running cleanly:
-```bash
-docker-compose ps
-```
-
-### Step 2: Initialize Database Schemas & Migrations
-
-#### Video Service (MySQL):
-```bash
-cd backend/video-service
-npm install
-npx prisma migrate dev --name init
-npx prisma generate
-```
-
-#### Category Service (MySQL):
-```bash
-cd backend/category-service
-npm install
-npx prisma migrate dev --name init
-npx prisma generate
-```
-
-### Step 3: Seed Initial Superadmin Account
-Run the seed script in `admin-auth-service` to generate your first `superadmin` user:
-
-```bash
-cd backend/admin-auth-service
-npm install
-node src/seed.js
-```
-
-### Step 4: Start Microservices
-Launch each service in separate terminal windows (or using process managers like `pm2` / `concurrently`):
-
-```bash
-# Terminal 1: API Gateway
-cd backend/api-gateway && npm start
-
-# Terminal 2: Admin Auth Service
-cd backend/admin-auth-service && npm start
-
-# Terminal 3: Video Service
-cd backend/video-service && npm start
-
-# Terminal 4: Category Service
-cd backend/category-service && npm start
-
-# Terminal 5: File Service
-cd backend/file-service && npm start
-
-# Terminal 6: Transcoder Worker
-cd backend/transcoder-worker && npm start
-
-# Terminal 7: Search Service
-cd backend/search-service && npm start
-```
+| Component | Host Port(s) | Credentials / Config |
+|---|---|---|
+| MySQL (Video + Engagement) | `3307` | DB: `video_service_db` (`kunal` / `kunal123`) |
+| MySQL (Category) | `3308` | DB: `category_db` (`kunal` / `kunal123`) |
+| MongoDB | `27017` | Used by `admin-auth-service` (`:4001`) and `user-auth-service` (`:4007`) |
+| Redis Master / Insight / Sentinel | `6379` / `8001` / `26379` | HA Master + Replica + Sentinel |
+| Apache Kafka (KRaft) | `9092` | `video-events`, `category-events`, `playback-heartbeats`, `admin-events`, DLQs |
+| Elasticsearch | `9200` | Single-node cluster |
+| MinIO S3 & Console | `9000` / `9001` | `minioadmin` / `minioadmin` |
+| Nginx Edge CDN Proxy | `8080` | Caches `.m3u8`, `.ts`, `.vtt`, and sprites over MinIO (`:9000`) |
+| Grafana / Prometheus / Tempo / Loki | `3000` / `9090` / `3200, 4318` / `3100` | Grafana login: `admin` / `admin` |
 
 ---
 
-## 📡 API Gateway & Route Matrix
+## 🔐 Environment Variables Reference
 
-All HTTP traffic to domain services can be routed through the API Gateway at `http://localhost:5000`.
+| Variable | Default / Example | Service(s) | Purpose |
+|---|---|---|---|
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_URL` | `localhost` / `6379` / `redis://127.0.0.1:6379` | All Services | Caching, Sentinel, BullMQ, service registry, rate limiting, JWT revocation |
+| `DATABASE_URL` | `mysql://kunal:kunal123@localhost:3307/video_service_db` | `video-service`, `category-service` | Prisma MySQL datasource |
+| `MONGO_URI` | `mongodb://localhost:27017/...` | `admin-auth-service`, `user-auth-service` | Admin & Consumer MongoDB stores |
+| `KAFKA_BROKER` | `localhost:9092` | Video, Category, File, Search, Engagement, Admin Auth, Transcoder | Apache Kafka KRaft bootstrap broker |
+| `JWT_SECRET` / `USER_JWT_SECRET` | Dedicated separate secrets | `admin-auth`, `user-auth`, `video`, `category`, `file` | Isolated Admin Staff vs Consumer Subscriber JWT verification |
+| `AWS_ENDPOINT` / `CLOUDFRONT_URL` | `http://localhost:9000` / `http://localhost:9000/videos` | `file-service`, `video-service`, `transcoder-worker` | MinIO S3 & CDN base URL (`http://localhost:8080/videos` for Nginx Edge) |
+| `ENABLE_HLS_ENCRYPTION` | `true` (`!= "false"`) | `transcoder-worker` | Enables AES-128 HLS encryption during FFmpeg ABR packaging |
+| `HLS_DRM_SECRET` | `velorix_drm_master_secret_key` | `transcoder-worker`, `video-service` | Shared HMAC-SHA256 secret deriving per-video AES-128 keys |
+| `TRANSCODER_CONCURRENCY` | `1` | `transcoder-worker` | Parallel FFmpeg BullMQ jobs per worker instance |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | All Instrumented Services | Grafana Tempo OTLP/HTTP trace ingestion endpoint |
 
-### 1. Authentication & Admin Routes (`/api/auth`)
-| Method | Gateway Endpoint | Target Endpoint | Auth / Permission | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| `POST` | `/api/auth/login` | `/login` | Public | Authenticate admin & return JWT access token + refresh cookie |
-| `POST` | `/api/auth/refresh-token` | `/refresh-token` | Public (Cookie) | Acquire new Access Token via Refresh Token |
-| `POST` | `/api/auth/logout` | `/logout` | Authenticated | Revoke refresh token & clear cookies |
-| `GET` | `/api/auth/profile` | `/profile` | Authenticated | Get current logged-in admin profile |
-| `POST` | `/api/auth/register` | `/register` | Superadmin | Register a new admin account |
-| `GET` | `/api/auth/all-admins` | `/all-admins` | Superadmin | List all registered system administrators |
-| `DELETE`| `/api/auth/delete-admin/:id`| `/delete-admin/:id`| Superadmin | Delete an admin account |
-| `PATCH` | `/api/auth/update-role/:id` | `/update-role/:id` | Superadmin | Update role (`admin` <-> `superadmin`) |
-| `PATCH` | `/api/auth/update-my-password`| `/update-my-password`| Authenticated | Self password reset |
+---
 
-### 2. Video Management Routes (`/api/videos`)
-| Method | Gateway Endpoint | Target Endpoint | Auth / Permission | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/videos` | `/` | Authenticated | Fetch videos owned by authenticated admin |
-| `POST` | `/api/videos/upload` | `/upload` | Authenticated | Upload new video file & trigger HLS transcoding pipeline |
-| `PUT` | `/api/videos/:id` | `/:id` | Authenticated | Update video title, description, or category |
-| `DELETE`| `/api/videos/:id` | `/:id` | Superadmin | Delete video & trigger cascade storage/index cleanup |
+## 🚀 Quick Start & Launch Guide
 
-### 3. Category Routes (`/api/categories`)
-| Method | Gateway Endpoint | Target Endpoint | Auth / Permission | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/categories` | `/` | Public | Fetch all categories (cached via Redis) |
-| `POST` | `/api/categories/create` | `/create` | Admin / Superadmin | Create new category (Emits `CATEGORY_CREATED`) |
-| `POST` | `/api/categories/update/:id` | `/update/:id` | Admin / Superadmin | Update category details |
-| `POST` | `/api/categories/delete/:id` | `/delete/:id` | Admin / Superadmin | Delete category |
+### 1. Start Backing Infrastructure & Observability Stack
+```bash
+docker compose up -d
+docker compose -f docker-compose.observability.yml up -d
+```
 
-### 4. Direct File Upload & Search Services
-| Service | Endpoint | Method | Auth | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| **File Service** | `http://localhost:5004/generate-presigned-url` | `POST` | Admin | Get AWS S3 presigned PUT URL for client-side direct upload |
-| **File Service** | `http://localhost:5004/delete-files` | `DELETE`| Admin | Delete files directly from AWS S3 bucket |
-| **Search Service**| `http://localhost:5005/?q=keyword` | `GET` | Authenticated | Search videos & categories via Elasticsearch index |
+### 2. Install Dependencies (Backend Services & Frontend)
+```powershell
+npm install --prefix frontend
+$services = @("api-gateway","admin-auth-service","video-service","category-service","file-service","search-service","engagement-service","user-auth-service","playback-session-service","transcoder-worker")
+foreach ($s in $services) { npm install --prefix "backend/$s" }
+```
+
+### 3. Generate & Sync Prisma Client (Video & Category Services)
+```bash
+cd backend/video-service && npx prisma generate && npx prisma db push
+```
+
+### 4. Launch All Microservices + Both Frontend Portals
+```bash
+npm run dev
+```
+- **Consumer Streaming Portal:** `http://localhost:3001`
+- **Admin Operations Studio:** `http://localhost:3002` *(bootstrap the first Superadmin via `/api/auth/register` when admin collection is empty)*
+- **API Gateway:** `http://localhost:4000`
+- **Grafana (LGTM Dashboards):** `http://localhost:3000`
+
+*(Backend only: `npm run dev:backend`. Frontend separately: `npm run dev:user --prefix frontend` & `npm run dev:admin --prefix frontend`.)*
+
+---
+
+## 📡 Complete REST API Reference (via API Gateway `:4000`)
+
+### 1. Admin Staff Auth & RBAC (`/api/auth`)
+| Method | Endpoint | Auth Required | Description |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | Open on 1st admin, else `superadmin` | Bootstrap root Superadmin or register Admin Staff |
+| `POST` | `/api/auth/login` | No | Authenticate staff & issue JWT + `HttpOnly` refresh cookie |
+| `POST` | `/api/auth/refresh-token` | Cookie | Silent Admin Studio access token refresh |
+| `POST` | `/api/auth/logout` | Staff JWT | Clear cookies & revoke refresh token |
+| `GET` | `/api/auth/profile` | Staff JWT | Fetch cached Admin profile |
+| `GET` | `/api/auth/all-admins` | `superadmin` | List all admin accounts |
+| `PATCH` | `/api/auth/update-role/:id` | `superadmin` | Update admin RBAC role + invalidate profile cache |
+| `DELETE` | `/api/auth/delete-admin/:id` | `superadmin` | Delete admin + instant Redis revocation |
+| `GET` | `/api/auth/audit-logs` | `superadmin` | Fetch Kafka-ingested audit logs |
+
+### 2. Consumer Auth, Household Profiles & Subscriber Moderation (`/api/user-auth`)
+| Method | Endpoint | Auth Required | Description |
+|---|---|---|---|
+| `POST` | `/api/user-auth/signup` | No | Create subscriber account + default profile |
+| `POST` | `/api/user-auth/login` | No | Authenticate consumer (blocks suspended accounts) |
+| `POST` | `/api/user-auth/refresh` | Refresh Token | Rotate consumer refresh token |
+| `GET` | `/api/user-auth/me` | Consumer JWT | Fetch cached user + household profiles (`hasPin`, Kids flag) |
+| `POST` | `/api/user-auth/profile` | Consumer JWT | Create Adult or Kids profile (up to 5, optional PIN) |
+| `POST` | `/api/user-auth/profiles/:profileId/verify-pin` | Consumer JWT | Verify Parental PIN before exiting Kids Safe Mode |
+| `DELETE` | `/api/user-auth/profile/:profileId` | Consumer JWT | Remove household profile |
+| `POST` | `/api/user-auth/logout-all` | Consumer JWT | Revoke all consumer device sessions |
+| `GET` | `/api/user-auth/admin/users` | Staff JWT | Searchable paginated subscriber list + active device counts |
+| `PATCH` | `/api/user-auth/admin/users/:userId/status` | Staff JWT | Suspend/reactivate subscriber + instant Redis access block |
+| `POST` | `/api/user-auth/admin/users/:userId/logout-all` | Staff JWT | Force-logout subscriber from all devices immediately |
+
+### 3. Video Catalog, Series, Merchandising & DRM (`/api/videos`)
+| Method | Endpoint | Auth Required | Description |
+|---|---|---|---|
+| `GET` | `/api/videos` | Optional | Paginated videos (enforces release visibility for consumers; L1+L2 Redis cached) |
+| `GET` | `/api/videos/detail/:id` | Optional | Full video detail + series episodes + intro/credits cues |
+| `POST` | `/api/videos/upload` | Staff JWT | Persist metadata & queue `VIDEO_UPLOADED` atomically via Outbox |
+| `PUT` | `/api/videos/:id` | Staff JWT | Update metadata, assets, publish window, or `introStartSec`/`introEndSec`/`creditsStartSec` |
+| `DELETE` | `/api/videos/:id` | Staff JWT | Remove video & cascade S3/FFmpeg/ES cleanup via Kafka |
+| `POST` | `/api/videos/:id/subtitles` | Staff JWT | Attach post-upload `.vtt`/`.srt` subtitle track |
+| `DELETE` | `/api/videos/:id/subtitles/:language` | Staff JWT | Remove external subtitle track |
+| `POST` | `/api/videos/:id/view` | Optional | Increment buffered view count (`HINCRBY video:views:buffer`) |
+| `GET` | `/api/videos/transcode-progress/:videoId` | Public | Real-time SSE stream of FFmpeg `%` transcode progress |
+| `GET` | `/api/videos/hls-key/:videoId` | Optional | Retrieve HMAC-derived AES-128 HLS decryption key |
+| `GET` | `/api/videos/series` | Optional | List Web Series containers & episodes |
+| `GET` | `/api/videos/merchandising/home` | Optional | Hero Spotlight slides, live Editorial Collections & catalog (Redis cached) |
+| `PUT` | `/api/videos/merchandising/hero-order` | Staff JWT | Reorder Hero Spotlight slides |
+| `POST` | `/api/videos/merchandising/collections` | Staff JWT | Create curated Editorial Collection rail |
+
+### 4. Categories, Files, Search, Engagement & Resilience
+| Domain | Method | Endpoint | Auth | Description |
+|---|---|---|---|---|
+| **Categories** | `GET` | `/api/categories` | Public | List cached categories |
+| **Categories** | `POST` | `/api/categories/create` | Staff JWT | Create category + invalidate cache + emit Kafka event |
+| **Files (S3)** | `POST` | `/api/files/generate-presigned-url` | Staff JWT | Presigned PUT URL for video/poster/backdrop/subtitle |
+| **Files (S3)** | `POST` | `/api/files/signed-url` | Consumer/Staff JWT | Generate Nginx Edge `secure_link` URL |
+| **Files (S3)** | `GET` / `DELETE` | `/api/files/list`, `/api/files/objects` | Staff JWT | Audit MinIO bucket objects & bulk delete orphans |
+| **Search** | `GET` | `/api/search?q=...&category=...` | Public (Rate-Limited) | Elasticsearch fuzzy search (O(1) versioned Redis cache) |
+| **Search** | `GET` | `/api/search/suggest?q=...` | Public (Rate-Limited) | Autocomplete prefix suggestions (Redis cached) |
+| **Engagement** | `POST` | `/api/engagement/progress` | Public/Consumer | 5s playback heartbeat (Redis resume + MySQL upsert + Kafka) |
+| **Engagement** | `GET` | `/api/engagement/resume/:userId/:videoId` | Public/Consumer | Fetch resume timestamp (Redis -> MySQL) |
+| **Engagement** | `GET` | `/api/engagement/recommendations/:profileId` | Public/Consumer | 2-Stage ML personalized recommendations + MMR diversity |
+| **Engagement** | `POST` | `/api/engagement/reactions/toggle` | Public/Consumer | Toggle emoji reaction & update affinity score |
+| **Engagement** | `GET` | `/api/engagement/analytics?days=7` | Admin Studio | Trends, completion rates & first-party retention funnels |
+| **Sessions** | `POST` | `/api/sessions/start`, `/heartbeat`, `/end` | Consumer JWT | Enforce per-account active screen concurrency limit |
+| **Resilience** | `GET` | `/api/resilience/registry`, `/probe?target=...` | Public | View Redis Service Registry & test live Opossum circuit breaker |
 
 ---
 
 ## 📬 Kafka Event Topics & Payload Schemas
 
-The microservices communicate asynchronously across two primary Kafka topics: `video-events` and `category-events`.
+- **`video-events`:** `VIDEO_UPLOADED`, `VIDEO_UPDATED`, `VIDEO_DELETED`, `TRANSCODING_FINISHED`, `TRANSCODING_FAILED` (carries `W3C traceparent` header)
+- **`category-events`:** `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_DELETED`
+- **`playback-heartbeats`:** 5s viewer progress pulses (`{ userId, videoId, seconds, durationSeconds, timestamp }`)
+- **`admin-events`:** `ADMIN_CREATED`, `ADMIN_UPDATED`, `ADMIN_ROLE_UPDATE`, `ADMIN_DELETED`
+- **DLQs:** `video-events-dlq`, `video-events.DLQ`
 
-### Topic 1: `video-events`
-
-#### Event: `VIDEO_UPLOADED`
-Emitted by `video-service` when a video record is created. Consumed by `transcoder-worker` and `search-service`.
 ```json
+// Example: TRANSCODING_FINISHED (transcoder-worker -> video-service & search-service)
 {
-  "event": "VIDEO_UPLOADED",
+  "event": "TRANSCODING_FINISHED",
   "data": {
-    "videoId": "c7b3a1d9-5f2b-4e8a-9a1c-3b5e7f9a2b4c",
-    "title": "Introduction to Microservices Architecture",
-    "fileKey": "raw-videos/1715000000000-intro.mp4",
-    "authorId": "admin-123",
-    "categoryId": "cat-456"
-  }
-}
-```
-
-#### Event: `VIDEO_DELETED`
-Emitted by `video-service` when a video is removed. Consumed by `transcoder-worker` (kills FFmpeg job), `file-service` (removes S3 files), and `search-service` (removes ES index document).
-```json
-{
-  "event": "VIDEO_DELETED",
-  "data": {
-    "videoId": "c7b3a1d9-5f2b-4e8a-9a1c-3b5e7f9a2b4c",
-    "fileKey": "raw-videos/1715000000000-intro.mp4",
-    "thumbnailKey": "thumbnails/1715000000000-intro.jpg"
-  }
-}
-```
-
-#### Event: `TRANSCODING_COMPLETE`
-Emitted by `transcoder-worker` when HLS encoding succeeds.
-```json
-{
-  "event": "TRANSCODING_COMPLETE",
-  "data": {
-    "videoId": "c7b3a1d9-5f2b-4e8a-9a1c-3b5e7f9a2b4c",
-    "hlsUrl": "https://d1111111111111.cloudfront.net/hls/c7b3a1d9/master.m3u8",
-    "status": "READY"
+    "videoId": "a2927100-db0d-4323-9040-178dac58d74f",
+    "hlsKey": "processed/a2927100-db0d-4323-9040-178dac58d74f/master.m3u8",
+    "durationSeconds": 148,
+    "maxResolution": "1080p",
+    "audioTracks": [{ "index": 0, "languageCode": "eng", "label": "English" }],
+    "subtitleTracks": [{ "index": 0, "languageCode": "en", "label": "English" }],
+    "isEncrypted": true
   }
 }
 ```
 
 ---
 
-### Topic 2: `category-events`
+## 🧪 Load Testing, Transcoder Benchmarks & Chaos Engineering
 
-#### Event: `CATEGORY_CREATED`
-Emitted by `category-service` when a category is added. Consumed by `search-service`.
-```json
-{
-  "event": "CATEGORY_CREATED",
-  "data": {
-    "id": "cat-456",
-    "name": "Technology & Coding",
-    "slug": "technology-and-coding",
-    "description": "Tutorials and Tech Talks"
-  }
-}
+```powershell
+# 1. Registry + All 10 /metrics + Live Opossum Fault-Injection & Self-Healing Drill
+powershell -ExecutionPolicy Bypass -File load-tests/chaos-resilience-test.ps1
+
+# 2. Playback Heartbeat + Recommendations Benchmark (500 VUs)
+k6 run load-tests/playback-heartbeat-load.js
+
+# 3. Catalog Browse + Merchandising + Elasticsearch Search Benchmark (250 VUs)
+k6 run load-tests/catalog-search-load.js
+
+# 4. HLS Media Chunk Streaming Benchmark (150 VUs via Nginx Edge :8080 or MinIO :9000)
+k6 run load-tests/hls-media-load.js
+
+# 5. Isolated FFmpeg 4-Tier ABR Concurrency Benchmark (Concurrency=1 vs Concurrency=2)
+npm --prefix backend/transcoder-worker exec tsx backend/transcoder-worker/scripts/transcoder-benchmark.ts
 ```
+
+### Measured Benchmark Results (12-Core Local Host)
+
+| Test | Scope | Throughput | Failure Rate | Latency / Speed |
+|---|---|---:|---:|---|
+| **`playback-heartbeat-load.js`** | 500 VUs (`1m 30s`) | `265.58 req/s` (`24,075` reqs) | **0.00%** | `med=4.68 ms`, **`p(95)=24.72 ms`** (**PASSED**) |
+| **`catalog-search-load.js`** | 250 VUs (`1m 00s`) | `257.49 req/s` (`15,526` reqs) | **0.00%** | `med=5.95 ms`, **`p(95)=186.44 ms`** (`<200ms` **PASSED**) |
+| **`hls-media-load.js` (MinIO)** | 150 VUs (`50s`) | **`78 MB/s`** (`4.0 GB` streamed) | **0.00%** | `p(90)=10.01 s`, `p(95)=11.51 s` |
+| **`hls-media-load.js` (Nginx `:8080`)** | 150 VUs (`50s`) | **`50 MB/s`** (`2.6 GB` streamed) | **0.00%** | `p(90)=11.95 s`, `p(95)=13.26 s` |
+| **`transcoder-benchmark.ts`** | `10s` 1080p -> 4 ABR + Sprites | `1.40x` realtime (`Concurrency=1`) | **0%** | `7.14 s` single / `12.87 s` for 2 parallel (`1.55x` agg.) |
+| **`chaos-resilience-test.ps1`** | Live Opossum Fault Injection | All 8 Services Registered | **0%** | `CLOSED -> OPEN (degraded=True) -> CLOSED` verified |
 
 ---
 
-## 🧪 Verification & Testing
+## 🛡️ Security, Identity & RBAC Matrix
 
-### 1. Verify Infrastructure Containers
-Check that Docker services (Kafka, MySQL, Redis, Elasticsearch) are healthy:
-```bash
-docker-compose ps
-```
-
-### 2. Verify Health of API Gateway & Microservices
-```bash
-curl http://localhost:5000/
-# Expected Response: "API Gateway is live"
-```
-
-### 3. Test Full Upload & Transcoding Pipeline
-1. **Login as Superadmin**:
-   ```bash
-   curl -X POST http://localhost:5000/api/auth/login \
-     -H "Content-Type: application/json" \
-     -d '{"email":"admin@example.com", "password":"SuperAdminPassword123!"}'
-   ```
-2. **Upload a Sample Video**:
-   Use Postman or `curl` to upload a video file to `http://localhost:5000/api/videos/upload`.
-3. **Monitor Transcoder Logs**:
-   Observe `transcoder-worker` logs as FFmpeg converts the file into HLS format and uploads `.m3u8` playlists to AWS S3.
-4. **Search Indexed Video**:
-   Perform a query against the search service:
-   ```bash
-   curl -X GET "http://localhost:5005/?q=Introduction" \
-     -H "Authorization: Bearer <YOUR_ACCESS_TOKEN>"
-   ```
-
----
+| Actor / Role | Portal | Capabilities & Controls |
+|---|---|---|
+| **Kids Profile** | Consumer (`:3001`) | Restricted to `U`, `U/A 7+`, and `U/A 13+` catalog items; switching to a PIN-protected Adult profile requires `/verify-pin` |
+| **Adult Subscriber** | Consumer (`:3001`) | Full catalog streaming (published, un-expired items), Watchlist, Emoji Reactions, Personal Recommendations, Multi-Device Sessions (`user-auth-service`, `USER_JWT_SECRET`, 15m JWT + 30d rotating refresh, instant Redis suspension/revocation) |
+| **Admin (`admin`)** | Operations Studio (`:3002`) | Upload & edit assigned content, subtitles, intro/credits markers, Hero Spotlight ordering, Collections, Categories, Engagement analytics & screen moderation (`admin-auth-service`, `JWT_SECRET`, 1h JWT + 7d refresh) |
+| **Superadmin (`superadmin`)** | Operations Studio (`:3002`) | All Admin capabilities + Admin Staff onboarding, role updates, account deletion, subscriber suspension/force-logout, S3 storage cleanup, and Kafka Audit Logs |
