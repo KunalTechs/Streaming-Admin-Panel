@@ -458,7 +458,7 @@ npm --prefix backend/transcoder-worker exec tsx backend/transcoder-worker/script
 | Test | Scope | Throughput | Failure Rate | Latency / Speed |
 |---|---|---:|---:|---|
 | **`playback-heartbeat-load.js`** | 500 VUs (`1m 30s`) | `265.58 req/s` (`24,075` reqs) | **0.00%** | `med=4.68 ms`, **`p(95)=24.72 ms`** (**PASSED**) |
-| **`catalog-search-load.js`** | 250 VUs (`1m 00s`) | `257.49 req/s` (`15,526` reqs) | **0.00%** | `med=5.95 ms`, **`p(95)=186.44 ms`** (`<200ms` **PASSED**) |
+| **`catalog-search-load.js`** | 250 VUs (`1m 00s`) | `270.98 req/s` (`16,392` reqs) | **0.00%** | `med=5.46 ms`, **`p(95)=53.77 ms`**, **`p(99)=98.45 ms`** (**PASSED**) |
 | **`hls-media-load.js` (MinIO)** | 150 VUs (`50s`) | **`78 MB/s`** (`4.0 GB` streamed) | **0.00%** | `p(90)=10.01 s`, `p(95)=11.51 s` |
 | **`hls-media-load.js` (Nginx `:8080`)** | 150 VUs (`50s`) | **`50 MB/s`** (`2.6 GB` streamed) | **0.00%** | `p(90)=11.95 s`, `p(95)=13.26 s` |
 | **`transcoder-benchmark.ts`** | `10s` 1080p -> 4 ABR + Sprites | `1.40x` realtime (`Concurrency=1`) | **0%** | `7.14 s` single / `12.87 s` for 2 parallel (`1.55x` agg.) |
