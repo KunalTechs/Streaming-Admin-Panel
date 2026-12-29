@@ -1,0 +1,160 @@
+import path from "path";
+import {
+  downloadVideoFromS3,
+  uploadFolderToS3,
+  deleteFileFromS3,
+} from "../services/s3.service.js";
+import {
+  ExternalSubtitleInput,
+  LocalExternalSubtitle,
+  transcodeHLS,
+  validateVideoFile,
+} from "../services/ffmpeg.service.js";
+import {
+  cleanupJobDirectory,
+  createJobDirectory,
+} from "../utils/file-system.js";
+import { emitTranscoderEvent, emitTranscoderDLQEvent } from "../events/transcoder.producer.js";
+import { context, getTracer, propagation } from "../config/tracing.js";
+
+export const processVideoJob = async (
+  videoId: string,
+  s3Key: string,
+  externalSubtitles: ExternalSubtitleInput[] = [],
+  traceparent?: string
+): Promise<string> => {
+  const parentCtx = traceparent
+    ? propagation.extract(context.active(), { traceparent })
+    : context.active();
+  const tracer = getTracer("transcoder-worker");
+
+  return context.with(parentCtx, () =>
+    tracer.startActiveSpan(`transcode.video ${videoId}`, async (rootSpan) => {
+      try {
+        rootSpan.setAttribute("video.id", videoId);
+        rootSpan.setAttribute("video.s3_key", s3Key);
+        return await executeVideoJob(videoId, s3Key, externalSubtitles);
+      } catch (err: any) {
+        rootSpan.recordException(err);
+        throw err;
+      } finally {
+        rootSpan.end();
+      }
+    })
+  );
+};
+
+const executeVideoJob = async (
+  videoId: string,
+  s3Key: string,
+  externalSubtitles: ExternalSubtitleInput[] = []
+): Promise<string> => {
+  console.log(`🎬 Starting Job: ${videoId}`);
+
+  const jobDir = await createJobDirectory(videoId);
+  const inputPath = path.join(jobDir, "input.mp4");
+  const outputDir = path.join(jobDir, "hls_output");
+
+  try {
+    console.log(`Downloading raw video: ${s3Key}...`);
+    await downloadVideoFromS3(inputPath, s3Key);
+
+    const isValid = await validateVideoFile(inputPath);
+    if (!isValid) {
+      const failureReason = "FFprobe validation failed: Not a valid video file.";
+      await emitTranscoderEvent("TRANSCODING_FAILED", {
+        videoId: videoId,
+        reason: failureReason,
+      });
+      await emitTranscoderDLQEvent({
+        videoId: videoId,
+        s3Key: s3Key,
+        reason: failureReason,
+        phase: "VALIDATION",
+      }).catch(() => {});
+      throw new Error("Invalid video file - aborting job.");
+    }
+
+    const localExternalSubtitles: LocalExternalSubtitle[] = [];
+    for (let i = 0; i < externalSubtitles.length; i++) {
+      const sub = externalSubtitles[i];
+      if (!sub?.fileKey) continue;
+      const ext = path.extname(sub.fileKey) || ".srt";
+      const localSubPath = path.join(jobDir, `ext_sub_${i}${ext}`);
+      try {
+        console.log(`Downloading external subtitle: ${sub.fileKey}...`);
+        await downloadVideoFromS3(localSubPath, sub.fileKey);
+        localExternalSubtitles.push({
+          localPath: localSubPath,
+          language: sub.language || "und",
+          label: sub.label,
+        });
+      } catch (err) {
+        const error = err as Error;
+        console.warn(`⚠️ Failed to download external subtitle ${sub.fileKey}:`, error.message);
+      }
+    }
+
+    console.log(
+      `Transcoding ${videoId} to multi-resolution HLS (360p, 480p, 720p, 1080p) with multi-audio & multi-subtitles...`
+    );
+    const {
+      audioTracks,
+      subtitleTracks,
+      durationSeconds,
+      fps,
+      maxResolution,
+      hasFallbackPoster,
+      isEncrypted,
+    } = await transcodeHLS(
+      videoId,
+      inputPath,
+      outputDir,
+      localExternalSubtitles
+    );
+
+    const destinationFolder = `processed/${videoId}`;
+    console.log(`Uploading HLS segments to S3: ${destinationFolder}...`);
+    await uploadFolderToS3(outputDir, destinationFolder);
+
+    console.log(`Cleaning up S3: Deleting raw video & raw external subtitle files...`);
+    await deleteFileFromS3(s3Key);
+    for (const sub of externalSubtitles) {
+      if (sub?.fileKey) {
+        await deleteFileFromS3(sub.fileKey).catch(() => {});
+      }
+    }
+
+    const masterPlaylistKey = `${destinationFolder}/master.m3u8`;
+    const fallbackPosterKey = hasFallbackPoster ? `${destinationFolder}/poster.jpg` : null;
+
+    console.log(`📢 Emitting Finish Event for ${videoId}`);
+
+    await emitTranscoderEvent("TRANSCODING_FINISHED", {
+      videoId: videoId,
+      hlsKey: masterPlaylistKey,
+      audioTracks,
+      subtitleTracks,
+      durationSeconds,
+      fps,
+      maxResolution,
+      fallbackPosterKey,
+      isEncrypted: Boolean(isEncrypted),
+    });
+
+    console.log(`✅ Success! Video ${videoId} is now available in HLS.`);
+    return masterPlaylistKey;
+  } catch (error) {
+    const err = error as Error;
+    console.error(`❌ Job Failed for Video ${videoId}:`, err.message);
+    await emitTranscoderDLQEvent({
+      videoId: videoId,
+      s3Key: s3Key,
+      error: err.message,
+      phase: "TRANSCODING_OR_UPLOAD",
+    }).catch(() => {});
+    throw error;
+  } finally {
+    await cleanupJobDirectory(jobDir);
+  }
+};

@@ -1,0 +1,44 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+scrape_configs:
+  - job_name: "api-gateway"
+    static_configs:
+      - targets: ["host.docker.internal:4000"]
+
+  - job_name: "admin-auth-service"
+    static_configs:
+      - targets: ["host.docker.internal:4001"]
+
+  - job_name: "video-service"
+    static_configs:
+      - targets: ["host.docker.internal:4002"]
+
+  - job_name: "category-service"
+    static_configs:
+      - targets: ["host.docker.internal:4003"]
+
+  - job_name: "file-service"
+    static_configs:
+      - targets: ["host.docker.internal:4004"]
+
+  - job_name: "search-service"
+    static_configs:
+      - targets: ["host.docker.internal:4005"]
+
+  - job_name: "engagement-service"
+    static_configs:
+      - targets: ["host.docker.internal:4006"]
+
+  - job_name: "user-auth-service"
+    static_configs:
+      - targets: ["host.docker.internal:4007"]
+
+  - job_name: "playback-session-service"
+    static_configs:
+      - targets: ["host.docker.internal:4008"]
+
+  - job_name: "transcoder-worker"
+    static_configs:
+      - targets: ["host.docker.internal:9100"]

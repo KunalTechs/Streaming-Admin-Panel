@@ -1,3 +1,4 @@
+import "./config/tracing.js";
 import dns from "node:dns";
 
 // Ensure DNS resolves MongoDB Atlas SRV records correctly on Windows

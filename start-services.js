@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const SERVICES = [
@@ -29,10 +30,14 @@ console.log(`${BOLD}\x1b[94m   Starting Velorix ${isBackendOnly ? 'Backend Micro
 console.log(`${BOLD}\x1b[94m============================================================${RESET}\n`);
 
 const children = [];
+const logsDir = path.resolve(__dirname, 'logs');
+fs.mkdirSync(logsDir, { recursive: true });
 
 function startService(svc) {
   const fullDir = path.resolve(__dirname, svc.dir);
   const npmScript = svc.script || 'dev';
+  const logFile = path.join(logsDir, `${svc.name.toLowerCase()}.log`);
+  const logStream = fs.createWriteStream(logFile, { flags: 'a' });
   console.log(`${svc.color}[${svc.name}]${RESET} Launching in ${svc.dir} (npm run ${npmScript})...`);
 
   const child = spawn('npm', ['run', npmScript], {
@@ -42,10 +47,13 @@ function startService(svc) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
+  const stripAnsi = (str) => str.replace(/\x1b\[[0-9;]*m/g, '');
+
   child.stdout.on('data', (data) => {
     const lines = data.toString().split(/\r?\n/).filter(line => line.trim().length > 0);
     for (const line of lines) {
       console.log(`${svc.color}[${svc.name}]${RESET} ${line}`);
+      logStream.write(`${new Date().toISOString()} [${svc.name}] ${stripAnsi(line)}\n`);
     }
   });
 
@@ -53,11 +61,13 @@ function startService(svc) {
     const lines = data.toString().split(/\r?\n/).filter(line => line.trim().length > 0);
     for (const line of lines) {
       console.error(`${svc.color}[${svc.name}] (ERR)${RESET} ${line}`);
+      logStream.write(`${new Date().toISOString()} [${svc.name}] [ERR] ${stripAnsi(line)}\n`);
     }
   });
 
   child.on('close', (code) => {
     console.log(`${svc.color}[${svc.name}]${RESET} Process exited with code ${code}`);
+    logStream.end();
   });
 
   children.push(child);

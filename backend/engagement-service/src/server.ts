@@ -1,3 +1,4 @@
+import "./config/tracing.js";
 import dotenv from "dotenv";
 import app from "./app.js";
 import { producer } from "./config/kafka.js";

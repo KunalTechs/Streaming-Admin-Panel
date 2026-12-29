@@ -1,9 +1,11 @@
+import "./config/tracing.js";
 import "dotenv/config";
 import app from "./app.js";
 import prisma from "./config/prisma.js";
 import { initVideoServiceConsumers } from "./events/videoservice.consumers.js";
 import { startOutboxPublisher } from "./services/outbox.service.js";
 import { connectVideoProducer } from "./events/videoservice.producer.js";
+import { startViewBufferFlusher } from "./config/redis.js";
 
 const PORT = process.env.PORT || 4002;
 
@@ -18,6 +20,8 @@ const startServer = async () => {
 
     // Start Transactional Outbox Publisher
     startOutboxPublisher(3000);
+    // Start Redis write-behind view counter flusher
+    startViewBufferFlusher(15000);
 
     // Start Kafka Consumer
     try {

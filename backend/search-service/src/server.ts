@@ -1,3 +1,4 @@
+import "./config/tracing.js";
 import "dotenv/config";
 import app from "./app.js";
 import { checkConnection } from "./config/elasticsearch.js";

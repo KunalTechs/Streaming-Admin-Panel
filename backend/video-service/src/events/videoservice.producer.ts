@@ -1,4 +1,5 @@
 import { producer } from "../config/kafka.js";
+import { injectKafkaTraceHeaders } from "../config/tracing.js";
 
 let isProducerConnected = false;
 
@@ -23,7 +24,7 @@ export const emitVideoEvent = async (event: string, data: Record<string, unknown
         await producer.send({
             topic: "video-events",
             messages: [
-                { key, value: JSON.stringify({ event, data }) }
+                { key, value: JSON.stringify({ event, data }), headers: injectKafkaTraceHeaders() }
             ]
         });
         console.log(`📡 Video Event Published to Kafka [key: ${key}]: ${event}`);
