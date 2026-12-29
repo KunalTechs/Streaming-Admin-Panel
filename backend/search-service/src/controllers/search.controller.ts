@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import { redisClient } from "../config/redis.js";
+import { redisClient, getSearchCacheVersion, bumpSearchCacheVersion } from "../config/redis.js";
 import { executeSearch, getSuggestions } from "../services/search.service.js";
 import { syncDatabaseToElasticsearch } from "../services/indexing.service.js";
 
@@ -12,7 +12,8 @@ export const getSearchResults = async (req: Request, res: Response): Promise<Res
       return res.status(400).json({ success: false, message: "Search Query is Required", results: [] });
     }
 
-    const cacheKey = `search:${q.trim().toLowerCase()}:${category || "all"}`;
+    const version = await getSearchCacheVersion();
+    const cacheKey = `search:v${version}:${q.trim().toLowerCase()}:${category || "all"}`;
 
     if (redisClient && redisClient.isOpen) {
       const cachedData = await redisClient.get(cacheKey);
@@ -47,8 +48,25 @@ export const getSuggestionsController = async (req: Request, res: Response): Pro
       return res.json({ success: true, suggestions: [] });
     }
 
-    const suggestions = await getSuggestions(q.trim());
-    return res.json({ success: true, suggestions });
+    const normalized = q.trim();
+    const version = await getSearchCacheVersion();
+    const suggestKey = `search:suggest:v${version}:${normalized.toLowerCase()}`;
+
+    if (redisClient && redisClient.isOpen) {
+      const cached = await redisClient.get(suggestKey);
+      if (cached) {
+        return res.json(JSON.parse(cached));
+      }
+    }
+
+    const suggestions = await getSuggestions(normalized);
+    const payload = { success: true, suggestions };
+
+    if (redisClient && redisClient.isOpen) {
+      await redisClient.setEx(suggestKey, 300, JSON.stringify(payload)).catch(() => {});
+    }
+
+    return res.json(payload);
   } catch (error) {
     return res.json({ success: true, suggestions: [] });
   }
@@ -57,12 +75,7 @@ export const getSuggestionsController = async (req: Request, res: Response): Pro
 export const syncSearchController = async (req: Request, res: Response): Promise<Response | void> => {
   try {
     const result = await syncDatabaseToElasticsearch();
-    if (redisClient && redisClient.isOpen) {
-      const keys = await redisClient.keys("search:*");
-      if (keys.length > 0) {
-        await redisClient.del(keys);
-      }
-    }
+    await bumpSearchCacheVersion();
     return res.json({ success: true, message: "Search database sync triggered successfully", ...result });
   } catch (error: any) {
     return res.status(500).json({ success: false, error: error.message });

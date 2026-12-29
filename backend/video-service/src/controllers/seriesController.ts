@@ -1,7 +1,9 @@
 import { Request, Response } from "express";
 import prisma from "../config/prisma.js";
+import { invalidateVideoCache, withVideoReadCache } from "../config/redis.js";
 import {
   buildLiveVisibilityWhere,
+  isRecordLive,
   normalizePublishStatus,
   parseOptionalDate,
 } from "../utils/publishFilter.js";
@@ -47,55 +49,64 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
   try {
     const { categoryId, search = "", publishedOnly } = req.query;
     const enforcePublished = !req.user || publishedOnly === "true";
-    const liveWhere = buildLiveVisibilityWhere();
+    const fetchList = async () => {
+      const liveWhere = buildLiveVisibilityWhere();
+      const whereFilter: any = {
+        ...(search ? { title: { contains: search as string } } : {}),
+        ...(categoryId ? { categoryId: categoryId as string } : {}),
+        ...(enforcePublished ? liveWhere : {}),
+      };
 
-    const whereFilter: any = {
-      ...(search ? { title: { contains: search as string } } : {}),
-      ...(categoryId ? { categoryId: categoryId as string } : {}),
-      ...(enforcePublished ? liveWhere : {}),
-    };
-
-    const series = await prisma.series.findMany({
-      where: whereFilter,
-      include: {
-        author: { select: { username: true, email: true } },
-        episodes: {
-          ...(enforcePublished ? { where: liveWhere } : {}),
-          orderBy: [
-            { seasonNumber: "asc" },
-            { episodeNumber: "asc" },
-            { createdAt: "asc" },
-          ],
-          select: {
-            id: true,
-            title: true,
-            description: true,
-            filename: true,
-            url: true,
-            hlsUrl: true,
-            thumbnailUrl: true,
-            backdropUrl: true,
-            releaseYear: true,
-            maturityRating: true,
-            status: true,
-            tags: true,
-            contentType: true,
-            durationLabel: true,
-            durationSeconds: true,
-            maxResolution: true,
-            fps: true,
-            audioLanguages: true,
-            subtitleLanguages: true,
-            isEncrypted: true,
-            seasonNumber: true,
-            episodeNumber: true,
-            views: true,
-            createdAt: true,
+      return prisma.series.findMany({
+        where: whereFilter,
+        include: {
+          author: { select: { username: true, email: true } },
+          episodes: {
+            ...(enforcePublished ? { where: liveWhere } : {}),
+            orderBy: [
+              { seasonNumber: "asc" },
+              { episodeNumber: "asc" },
+              { createdAt: "asc" },
+            ],
+            select: {
+              id: true,
+              title: true,
+              description: true,
+              filename: true,
+              url: true,
+              hlsUrl: true,
+              thumbnailUrl: true,
+              backdropUrl: true,
+              releaseYear: true,
+              maturityRating: true,
+              status: true,
+              tags: true,
+              contentType: true,
+              durationLabel: true,
+              durationSeconds: true,
+              maxResolution: true,
+              fps: true,
+              audioLanguages: true,
+              subtitleLanguages: true,
+              isEncrypted: true,
+              seasonNumber: true,
+              episodeNumber: true,
+              views: true,
+              createdAt: true,
+            },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      });
+    };
+
+    const series = enforcePublished
+      ? await withVideoReadCache(
+          `series:list:c${String(categoryId || "")}:s${String(search || "")}`,
+          20,
+          fetchList
+        )
+      : await fetchList();
 
     res.json({ series });
   } catch (error) {
@@ -110,11 +121,15 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
 export const getSeriesById = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
+    const enforcePublished = !req.user || req.query.publishedOnly === "true";
+    const liveWhere = buildLiveVisibilityWhere();
+
     const series = await prisma.series.findUnique({
       where: { id },
       include: {
         author: { select: { username: true, email: true } },
         episodes: {
+          ...(enforcePublished ? { where: liveWhere } : {}),
           orderBy: [
             { seasonNumber: "asc" },
             { episodeNumber: "asc" },
@@ -126,6 +141,10 @@ export const getSeriesById = async (req: Request, res: Response): Promise<any> =
 
     if (!series) {
       return res.status(404).json({ error: "Series not found" });
+    }
+
+    if (enforcePublished && !isRecordLive(series)) {
+      return res.status(404).json({ error: "Series is currently unavailable or outside its release window" });
     }
 
     res.json({ series });
@@ -202,6 +221,7 @@ export const createSeries = async (req: Request, res: Response): Promise<any> =>
       },
     });
 
+    await invalidateVideoCache();
     res.status(201).json({ message: "Series created successfully", series });
   } catch (error) {
     console.error("Create Series Error:", error);
@@ -280,6 +300,7 @@ export const updateSeries = async (req: Request, res: Response): Promise<any> =>
       },
     });
 
+    await invalidateVideoCache();
     res.json({ message: "Series updated successfully", series: updatedSeries });
   } catch (error) {
     console.error("Update Series Error:", error);
@@ -306,6 +327,7 @@ export const deleteSeries = async (req: Request, res: Response): Promise<any> =>
     }
 
     await prisma.series.delete({ where: { id } });
+    await invalidateVideoCache();
     res.json({ message: "Series deleted successfully" });
   } catch (error) {
     console.error("Delete Series Error:", error);

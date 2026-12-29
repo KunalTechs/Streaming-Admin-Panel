@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import prisma from "../config/prisma.js";
+import { invalidateVideoCache, withVideoReadCache } from "../config/redis.js";
 import {
   buildHeroVisibilityWhere,
   buildLiveVisibilityWhere,
@@ -54,113 +55,115 @@ const formatSeriesAsSlide = (s: any) => {
  */
 export const getHomeMerchandising = async (_req: Request, res: Response): Promise<any> => {
   try {
-    const now = new Date();
-    const liveWhere = buildLiveVisibilityWhere(now);
-    const heroWhere = buildHeroVisibilityWhere(now);
+    const payload = await withVideoReadCache("merch:home", 20, async () => {
+      const now = new Date();
+      const liveWhere = buildLiveVisibilityWhere(now);
+      const heroWhere = buildHeroVisibilityWhere(now);
 
-    const [featuredVideos, featuredSeries, collectionsRaw] = await Promise.all([
-      prisma.video.findMany({
-        where: { isFeatured: true, ...heroWhere },
-        orderBy: [{ heroOrder: "asc" }, { createdAt: "desc" }],
-      }),
-      prisma.series.findMany({
-        where: { isFeatured: true, ...heroWhere },
-        include: {
-          episodes: {
-            where: liveWhere,
-            orderBy: [{ seasonNumber: "asc" }, { episodeNumber: "asc" }, { createdAt: "asc" }],
-          },
-        },
-        orderBy: [{ heroOrder: "asc" }, { createdAt: "desc" }],
-      }),
-      prisma.collection.findMany({
-        where: {
-          isActive: true,
-          AND: [
-            { OR: [{ publishAt: null }, { publishAt: { lte: now } }] },
-            { OR: [{ expireAt: null }, { expireAt: { gt: now } }] },
-          ],
-        },
-        include: {
-          items: {
-            orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-          },
-        },
-        orderBy: [{ displayOrder: "asc" }, { createdAt: "desc" }],
-      }),
-    ]);
-
-    // Merge & sort Hero Slides in explicit heroOrder
-    const mergedHero = [
-      ...featuredVideos.map((v) => ({ ...v, kind: "VIDEO" as const, targetId: v.id })),
-      ...featuredSeries.map(formatSeriesAsSlide).filter((x): x is NonNullable<typeof x> => x !== null),
-    ].sort((a, b) => {
-      const diff = buildHeroOrderRank(a.heroOrder) - buildHeroOrderRank(b.heroOrder);
-      if (diff !== 0) return diff;
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    });
-
-    // Resolve all referenced videos & series inside collections in 2 batch queries
-    const videoIds = new Set<string>();
-    const seriesIds = new Set<string>();
-    for (const col of collectionsRaw) {
-      for (const item of col.items) {
-        if (item.videoId) videoIds.add(item.videoId);
-        if (item.seriesId) seriesIds.add(item.seriesId);
-      }
-    }
-
-    const [resolvedVideos, resolvedSeries] = await Promise.all([
-      videoIds.size > 0
-        ? prisma.video.findMany({ where: { id: { in: Array.from(videoIds) }, ...liveWhere } })
-        : Promise.resolve([]),
-      seriesIds.size > 0
-        ? prisma.series.findMany({
-            where: { id: { in: Array.from(seriesIds) }, ...liveWhere },
-            include: {
-              episodes: {
-                where: liveWhere,
-                orderBy: [{ seasonNumber: "asc" }, { episodeNumber: "asc" }, { createdAt: "asc" }],
-              },
+      const [featuredVideos, featuredSeries, collectionsRaw] = await Promise.all([
+        prisma.video.findMany({
+          where: { isFeatured: true, ...heroWhere },
+          orderBy: [{ heroOrder: "asc" }, { createdAt: "desc" }],
+        }),
+        prisma.series.findMany({
+          where: { isFeatured: true, ...heroWhere },
+          include: {
+            episodes: {
+              where: liveWhere,
+              orderBy: [{ seasonNumber: "asc" }, { episodeNumber: "asc" }, { createdAt: "asc" }],
             },
-          })
-        : Promise.resolve([]),
-    ]);
+          },
+          orderBy: [{ heroOrder: "asc" }, { createdAt: "desc" }],
+        }),
+        prisma.collection.findMany({
+          where: {
+            isActive: true,
+            AND: [
+              { OR: [{ publishAt: null }, { publishAt: { lte: now } }] },
+              { OR: [{ expireAt: null }, { expireAt: { gt: now } }] },
+            ],
+          },
+          include: {
+            items: {
+              orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+            },
+          },
+          orderBy: [{ displayOrder: "asc" }, { createdAt: "desc" }],
+        }),
+      ]);
 
-    const videoMap = new Map(resolvedVideos.map((v) => [v.id, v]));
-    const seriesMap = new Map(
-      resolvedSeries
-        .map((s) => [s.id, formatSeriesAsSlide(s)] as const)
-        .filter((pair): pair is [string, NonNullable<ReturnType<typeof formatSeriesAsSlide>>] => pair[1] !== null)
-    );
+      const mergedHero = [
+        ...featuredVideos.map((v) => ({ ...v, kind: "VIDEO" as const, targetId: v.id })),
+        ...featuredSeries.map(formatSeriesAsSlide).filter((x): x is NonNullable<typeof x> => x !== null),
+      ].sort((a, b) => {
+        const diff = buildHeroOrderRank(a.heroOrder) - buildHeroOrderRank(b.heroOrder);
+        if (diff !== 0) return diff;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
 
-    const collections = collectionsRaw
-      .map((col) => {
-        const resolvedItems = col.items
-          .map((item) => {
-            if (item.seriesId) return seriesMap.get(item.seriesId) || null;
-            if (item.videoId) return videoMap.get(item.videoId) || null;
-            return null;
-          })
-          .filter((x): x is NonNullable<typeof x> => x !== null);
+      const videoIds = new Set<string>();
+      const seriesIds = new Set<string>();
+      for (const col of collectionsRaw) {
+        for (const item of col.items) {
+          if (item.videoId) videoIds.add(item.videoId);
+          if (item.seriesId) seriesIds.add(item.seriesId);
+        }
+      }
 
-        return {
-          id: col.id,
-          title: col.title,
-          subtitle: col.subtitle,
-          badge: col.badge,
-          layout: col.layout,
-          displayOrder: col.displayOrder,
-          videos: resolvedItems,
-        };
-      })
-      .filter((col) => col.videos.length > 0);
+      const [resolvedVideos, resolvedSeries] = await Promise.all([
+        videoIds.size > 0
+          ? prisma.video.findMany({ where: { id: { in: Array.from(videoIds) }, ...liveWhere } })
+          : Promise.resolve([]),
+        seriesIds.size > 0
+          ? prisma.series.findMany({
+              where: { id: { in: Array.from(seriesIds) }, ...liveWhere },
+              include: {
+                episodes: {
+                  where: liveWhere,
+                  orderBy: [{ seasonNumber: "asc" }, { episodeNumber: "asc" }, { createdAt: "asc" }],
+                },
+              },
+            })
+          : Promise.resolve([]),
+      ]);
 
-    res.json({
-      success: true,
-      heroSlides: mergedHero,
-      collections,
+      const videoMap = new Map(resolvedVideos.map((v) => [v.id, v]));
+      const seriesMap = new Map(
+        resolvedSeries
+          .map((s) => [s.id, formatSeriesAsSlide(s)] as const)
+          .filter((pair): pair is [string, NonNullable<ReturnType<typeof formatSeriesAsSlide>>] => pair[1] !== null)
+      );
+
+      const collections = collectionsRaw
+        .map((col) => {
+          const resolvedItems = col.items
+            .map((item) => {
+              if (item.seriesId) return seriesMap.get(item.seriesId) || null;
+              if (item.videoId) return videoMap.get(item.videoId) || null;
+              return null;
+            })
+            .filter((x): x is NonNullable<typeof x> => x !== null);
+
+          return {
+            id: col.id,
+            title: col.title,
+            subtitle: col.subtitle,
+            badge: col.badge,
+            layout: col.layout,
+            displayOrder: col.displayOrder,
+            videos: resolvedItems,
+          };
+        })
+        .filter((col) => col.videos.length > 0);
+
+      return {
+        success: true,
+        heroSlides: mergedHero,
+        collections,
+      };
     });
+
+    res.json(payload);
   } catch (error) {
     console.error("Home Merchandising Error:", error);
     res.status(500).json({ error: "Failed to load merchandising layout" });
@@ -276,6 +279,7 @@ export const updateHeroOrder = async (req: Request, res: Response): Promise<any>
       }
     });
 
+    await invalidateVideoCache();
     res.json({ success: true, message: "Hero spotlight order saved", count: slides.length });
   } catch (error) {
     console.error("Update Hero Order Error:", error);
@@ -304,6 +308,7 @@ export const updatePublishSchedule = async (req: Request, res: Response): Promis
         ? await prisma.series.update({ where: { id: String(id) }, data })
         : await prisma.video.update({ where: { id: String(id) }, data });
 
+    await invalidateVideoCache();
     res.json({ success: true, message: "Release schedule updated", item: updated });
   } catch (error) {
     console.error("Update Publish Schedule Error:", error);
@@ -344,6 +349,7 @@ export const createCollection = async (req: Request, res: Response): Promise<any
       include: { items: { orderBy: { sortOrder: "asc" } } },
     });
 
+    await invalidateVideoCache();
     res.status(201).json({ success: true, collection });
   } catch (error) {
     console.error("Create Collection Error:", error);
@@ -402,6 +408,7 @@ export const updateCollection = async (req: Request, res: Response): Promise<any
       });
     });
 
+    await invalidateVideoCache();
     res.json({ success: true, collection: updated });
   } catch (error) {
     console.error("Update Collection Error:", error);
@@ -425,6 +432,7 @@ export const reorderCollections = async (req: Request, res: Response): Promise<a
       )
     );
 
+    await invalidateVideoCache();
     res.json({ success: true, message: "Collections reordered" });
   } catch (error) {
     console.error("Reorder Collections Error:", error);
@@ -439,6 +447,7 @@ export const deleteCollection = async (req: Request, res: Response): Promise<any
   try {
     const id = req.params.id as string;
     await prisma.collection.delete({ where: { id } });
+    await invalidateVideoCache();
     res.json({ success: true, message: "Collection deleted" });
   } catch (error) {
     console.error("Delete Collection Error:", error);

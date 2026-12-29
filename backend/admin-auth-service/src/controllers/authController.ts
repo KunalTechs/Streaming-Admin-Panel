@@ -5,6 +5,12 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import RefreshToken from "../models/Refreshtokens.js";
 import { emitEvent } from "../events/producer.js";
+import {
+  getAdminProfileCache,
+  setAdminProfileCache,
+  invalidateAdminProfileCache,
+  revokeAdminSessions,
+} from "../config/redis.js";
 
 const generateToken = (userId: string | unknown): string => {
   return jwt.sign({ id: userId }, process.env.JWT_SECRET || "jwt_secret", { expiresIn: "1h" });
@@ -123,6 +129,7 @@ export const deleteAdmin = async (req: Request, res: Response): Promise<Response
     }
 
     await Admin.findByIdAndDelete(adminIdToDelete);
+    await revokeAdminSessions(adminIdToDelete, true);
 
     await emitEvent("admin-events", adminIdToDelete, {
       event: "ADMIN_DELETED",
@@ -173,6 +180,8 @@ export const updateAdminRole = async (req: Request, res: Response): Promise<Resp
     if (!updatedAdmin) {
       return res.status(404).json({ message: "Admin not found" });
     }
+
+    await invalidateAdminProfileCache(id);
 
     await emitEvent("admin-events", id, {
       type: "ADMIN_ROLE_UPDATE",
@@ -292,10 +301,12 @@ export const handleRefreshToken = async (req: Request, res: Response): Promise<R
       secure: process.env.NODE_ENV === "production",
       sameSite: "strict",
       maxAge: 3600000,
+      path: "/",
     });
 
     return res.status(200).json({
       message: "Access Token Refreshed",
+      token: newAccessToken,
       role: admin.role,
     });
   } catch (error) {
@@ -334,7 +345,16 @@ export const getProfile = async (req: Request, res: Response): Promise<Response 
       return res.status(401).json({ success: false, message: "Unauthorized" });
     }
 
-    const admin = await Admin.findById(req.admin._id).select("-password");
+    const adminId = String(req.admin._id);
+    const cachedAdmin = await getAdminProfileCache(adminId);
+    if (cachedAdmin) {
+      return res.status(200).json({
+        success: true,
+        data: cachedAdmin,
+      });
+    }
+
+    const admin = await Admin.findById(adminId).select("-password").lean();
 
     if (!admin) {
       return res.status(404).json({
@@ -342,6 +362,8 @@ export const getProfile = async (req: Request, res: Response): Promise<Response 
         message: "Admin not found",
       });
     }
+
+    await setAdminProfileCache(adminId, admin);
 
     return res.status(200).json({
       success: true,
@@ -376,6 +398,8 @@ export const updateProfile = async (req: Request, res: Response): Promise<Respon
       payload: { id: req.admin._id, name, email },
     });
 
+    await invalidateAdminProfileCache(String(req.admin._id));
+
     return res.status(200).json({ success: true, data: updatedAdmin });
   } catch (error) {
     const err = error as Error;
@@ -402,6 +426,7 @@ export const updatePassword = async (req: Request, res: Response): Promise<Respo
 
     admin.password = newPassword;
     await admin.save();
+    await revokeAdminSessions(String(req.admin._id), false);
 
     return res
       .status(200)

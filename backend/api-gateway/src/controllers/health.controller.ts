@@ -27,6 +27,22 @@ const checkPing = (url: string): Promise<string> => {
 };
 
 export const getDeepHealth = async (req: Request, res: Response): Promise<void> => {
+  const DEEP_HEALTH_CACHE_KEY = "gateway:health:deep";
+  const DEEP_HEALTH_TTL_SEC = 5;
+
+  try {
+    if (redisClient.status !== "ready") {
+      await redisClient.connect().catch(() => {});
+    }
+    const cached = await redisClient.get(DEEP_HEALTH_CACHE_KEY);
+    if (cached) {
+      res.status(200).json(JSON.parse(cached));
+      return;
+    }
+  } catch {
+    // Proceed to live checks if Redis cache read fails
+  }
+
   const checks: Record<string, string> = {};
   let overallHealthy = true;
 
@@ -54,9 +70,15 @@ export const getDeepHealth = async (req: Request, res: Response): Promise<void> 
     overallHealthy = false;
   }
 
-  res.status(200).json({
+  const payload = {
     status: overallHealthy ? "HEALTHY" : "DEGRADED",
     timestamp: new Date().toISOString(),
     checks,
-  });
+  };
+
+  if (checks.redis === "HEALTHY") {
+    await redisClient.set(DEEP_HEALTH_CACHE_KEY, JSON.stringify(payload), "EX", DEEP_HEALTH_TTL_SEC).catch(() => {});
+  }
+
+  res.status(200).json(payload);
 };

@@ -1,5 +1,6 @@
 import { consumer } from "../config/kafka.js";
 import prisma from "../config/prisma.js";
+import { invalidateVideoCache } from "../config/redis.js";
 
 export interface AdminDeletionPayload {
     deletedAdminId: string;
@@ -151,6 +152,7 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
                   : {}),
               },
             });
+            await invalidateVideoCache();
             console.log(`✅ Video ${videoId} is now LIVE.`);
 
           } else if (eventName === "TRANSCODING_FAILED") {
