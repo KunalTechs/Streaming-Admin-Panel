@@ -2,7 +2,7 @@
 
 Velorix is an enterprise-styled, event-driven video streaming platform engineered with a **Database-per-Service Microservices Architecture** and **strict portal isolation** between the **Consumer Streaming Portal (`:3001`)** and the **Internal Admin Operations Studio (`:3002`)** — matching how real OTT platforms (Netflix, JioHotstar, Prime Video) separate public playback from internal studio operations.
 
-It combines **direct-to-S3 presigned multi-GB ingestion**, a **Transactional Outbox -> Apache Kafka (KRaft)** event backbone, **4-tier Adaptive Bitrate (ABR) FFmpeg transcoding** (`360p/480p/720p/1080p` + multi-audio + WebVTT subtitles + trick-play scrubbing sprite sheets + HMAC **AES-128 DRM**), **L1+L2 Redis singleflight caching & instant JWT revocation**, an **Nginx Edge CDN cache (`:8080`)**, **2-stage personalized recommendations**, **Elasticsearch fuzzy search & autocomplete**, **k6 + FFmpeg + Opossum chaos benchmarks**, and a complete **LGTM observability stack** (**Loki, Grafana, Tempo, Prometheus**).
+It combines **direct-to-S3 presigned multi-GB ingestion**, a **Transactional Outbox -> Apache Kafka (KRaft)** event backbone, **4-tier Adaptive Bitrate (ABR) FFmpeg transcoding** (`360p/480p/720p/1080p` + multi-audio + WebVTT subtitles + trick-play scrubbing sprite sheets + **authenticated AES-128 HLS key delivery**), **L1+L2 Redis singleflight caching & instant JWT revocation**, an **Nginx Edge CDN cache (`:8080`)**, **2-stage personalized recommendations**, **Elasticsearch fuzzy search & autocomplete**, **k6 + FFmpeg + Opossum chaos benchmarks**, and a complete **LGTM observability stack** (**Loki, Grafana, Tempo, Prometheus**).
 
 ---
 
@@ -11,7 +11,7 @@ It combines **direct-to-S3 presigned multi-GB ingestion**, a **Transactional Out
 - [🧩 Microservices & Portal Port Registry](#-microservices--portal-port-registry)
 - [🏗️ System Architecture & Workflows](#️-system-architecture--workflows)
   - [1. Direct-to-S3 Ingestion & Transactional Outbox](#1-direct-to-s3-ingestion--transactional-outbox)
-  - [2. Isolated ABR Transcoder, Scrubbing Sprites & AES-128 DRM](#2-isolated-abr-transcoder-scrubbing-sprites--aes-128-drm)
+  - [2. Isolated ABR Transcoder, Scrubbing Sprites & Authenticated AES-128 HLS Key Delivery](#2-isolated-abr-transcoder-scrubbing-sprites--authenticated-aes-128-hls-key-delivery)
   - [3. High-Throughput Playback, Screen Limits & Retention Funnels](#3-high-throughput-playback--screen-limits--retention-funnels)
   - [4. Real-Time 2-Stage ML Recommendation Engine](#4-real-time-2-stage-ml-recommendation-engine)
   - [5. Gateway Keep-Alive, Redis Service Registry & Opossum Circuit Breakers](#5-gateway-keep-alive-redis-service-registry--opossum-circuit-breakers)
@@ -64,7 +64,7 @@ It combines **direct-to-S3 presigned multi-GB ingestion**, a **Transactional Out
 | **engagement-service** | `4006` | MySQL (`3307`) + Redis + Kafka | 5s playback heartbeats, resume continuity (`30d` TTL), Continue Watching, Watchlist, Emoji Reactions (`matchPercent`), 2-Stage Personalized Recommendations, First-Party Retention Funnels (`25%/50%/75%/90%`) | `/metrics` |
 | **user-auth-service** | `4007` | MongoDB + Redis | Consumer signup/login, silent refresh token rotation, multi-profile households (`Adult` + `Kids Safe Mode` + PIN verification), cached `/me`, admin subscriber moderation, instant Redis suspension/logout guard | `/metrics` |
 | **playback-session-service** | `4008` | Redis | Concurrent screen enforcement per account, Redis TTL screen locks (`/start`, `/heartbeat`, `/end`), live stream termination in Admin Studio | `/metrics` |
-| **transcoder-worker** | `9100` | Redis (BullMQ) + MinIO + Scratch FS | Consumes `VIDEO_UPLOADED`, FFprobe checks, parallel 4-tier ABR FFmpeg HLS + multi-audio/subtitles + `10×10` scrubbing sprite sheets + HMAC AES-128 DRM, Redis Pub/Sub `%` stream, DLQ routing | `http://localhost:9100/metrics` |
+| **transcoder-worker** | `9100` | Redis (BullMQ) + MinIO + Scratch FS | Consumes `VIDEO_UPLOADED`, FFprobe checks, parallel 4-tier ABR FFmpeg HLS + multi-audio/subtitles + `10×10` scrubbing sprite sheets + AES-128 HLS packaging (authenticated key delivery), Redis Pub/Sub `%` stream, DLQ routing | `http://localhost:9100/metrics` |
 | **nginx-edge-cdn** | `8080` | Local SSD Cache -> MinIO | Edge cache (`5s` `.m3u8`, `365d` immutable `.ts`/`.vtt`/sprites), `proxy_cache_lock`, burst rate limits, optional `secure_link` enforcement, CORS headers | `http://localhost:8080/health` |
 | **Consumer Portal** | `3001` | Browser Storage | Isolated viewer web app (`vite --port 3001`) | `http://localhost:3001` |
 | **Admin Operations Studio** | `3002` | Browser Storage | Isolated internal studio (`vite --mode admin --port 3002`) | `http://localhost:3002` |
@@ -142,12 +142,12 @@ sequenceDiagram
     VideoSvc->>Kafka: Outbox Poller (3s) publishes VIDEO_UPLOADED + W3C traceparent
 ```
 
-### 2. Isolated ABR Transcoder, Scrubbing Sprites & AES-128 DRM
+### 2. Isolated ABR Transcoder, Scrubbing Sprites & Authenticated AES-128 HLS Key Delivery
 1. `transcoder-worker` consumes `VIDEO_UPLOADED` from Kafka (`SET NX` Redis idempotency lock prevents duplicate runs) and queues a BullMQ job on `transcode-video-queue`.
 2. `video.worker.ts` downloads raw media to isolated local scratch storage (`/tmp` / OS temp, guaranteed cleanup in `finally`), probes tracks via `FFprobe`, and runs `transcodeHLS`:
    - **4-Tier ABR Video Matrix:** `360p (800k)`, `480p (1400k)`, `720p (2800k)`, `1080p (5000k)` (`libx264`, `-preset veryfast`, `10s` HLS chunks).
    - **Multi-Audio & Subtitles:** Packages each embedded audio stream (`audio_0.m3u8`, etc.) and embedded/external `.srt`/`.vtt` files into WebVTT playlists.
-   - **HMAC AES-128 Encryption:** Derives deterministic 16-byte keys via `HMAC-SHA256(HLS_DRM_SECRET, videoId)` (`-hls_key_info_file` pointing to `/api/videos/hls-key/:videoId`), removing local `enc.key`/`enc.keyinfo` files before uploading to MinIO so raw keys are never stored in S3.
+   - **Authenticated AES-128 HLS Key Delivery:** Derives deterministic 16-byte keys via `HMAC-SHA256(HLS_DRM_SECRET, videoId)` (`-hls_key_info_file` pointing to JWT-protected `/api/videos/hls-key/:videoId`, enforced with consumer/staff JWT verification, Redis suspension/revocation checks, and Kids rating limits), removing local `enc.key`/`enc.keyinfo` files before uploading to MinIO so raw keys are never stored in S3.
    - **Trick-Play Scrubbing Sprites:** Generates `10×10` JPEG sprite sheets (`160×90` tiles) and `thumbnails.vtt` (`#xywh=x,y,w,h` cues) for Netflix-style seekbar frame previews.
    - **Live Telemetry:** Publishes `%` progress over Redis Pub/Sub `transcode-progress` -> SSE stream in Admin Studio.
 3. Emits `TRANSCODING_FINISHED` -> `video-service` updates status to `READY`, bumps `video:cache:version`, and `search-service` updates Elasticsearch (`status: READY`).
@@ -278,30 +278,35 @@ Streaming Admin Panel/
 
 | Component | Host Port(s) | Credentials / Config |
 |---|---|---|
-| MySQL (Video + Engagement) | `3307` | DB: `video_service_db` (`kunal` / `kunal123`) |
-| MySQL (Category) | `3308` | DB: `category_db` (`kunal` / `kunal123`) |
+| MySQL (Video + Engagement) | `3307` | DB: `video_service_db` (configured via `.env`) |
+| MySQL (Category) | `3308` | DB: `category_db` (configured via `.env`) |
 | MongoDB | `27017` | Used by `admin-auth-service` (`:4001`) and `user-auth-service` (`:4007`) |
 | Redis Master / Insight / Sentinel | `6379` / `8001` / `26379` | HA Master + Replica + Sentinel |
 | Apache Kafka (KRaft) | `9092` | `video-events`, `category-events`, `playback-heartbeats`, `admin-events`, DLQs |
 | Elasticsearch | `9200` | Single-node cluster |
-| MinIO S3 & Console | `9000` / `9001` | `minioadmin` / `minioadmin` |
+| MinIO S3 & Console | `9000` / `9001` | Configured via `.env` (`AWS_ACCESS_KEY` / `AWS_SECRET_KEY`) |
 | Nginx Edge CDN Proxy | `8080` | Caches `.m3u8`, `.ts`, `.vtt`, and sprites over MinIO (`:9000`) |
-| Grafana / Prometheus / Tempo / Loki | `3000` / `9090` / `3200, 4318` / `3100` | Grafana login: `admin` / `admin` |
+| Grafana / Prometheus / Tempo / Loki | `3000` / `9090` / `3200, 4318` / `3100` | Observability stack (Grafana container defaults) |
 
 ---
 
 ## 🔐 Environment Variables Reference
 
+Every microservice and Docker stack fails fast at startup when required secrets or credentials are unset (no hardcoded fallbacks). See `.env.example`, `frontend/.env.example`, and each `backend/<service>/.env.example`.
+
 | Variable | Default / Example | Service(s) | Purpose |
 |---|---|---|---|
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_URL` | `localhost` / `6379` / `redis://127.0.0.1:6379` | All Services | Caching, Sentinel, BullMQ, service registry, rate limiting, JWT revocation |
-| `DATABASE_URL` | `mysql://kunal:kunal123@localhost:3307/video_service_db` | `video-service`, `category-service` | Prisma MySQL datasource |
+| `DATABASE_URL` | `mysql://<USER>:<PASSWORD>@localhost:3307/video_service_db` | `video-service`, `category-service` | Prisma MySQL datasource (required) |
+| `DB_USER` / `DB_PASSWORD` | Set in `.env` | `engagement-service` | MySQL pool credentials (required) |
 | `MONGO_URI` | `mongodb://localhost:27017/...` | `admin-auth-service`, `user-auth-service` | Admin & Consumer MongoDB stores |
-| `KAFKA_BROKER` | `localhost:9092` | Video, Category, File, Search, Engagement, Admin Auth, Transcoder | Apache Kafka KRaft bootstrap broker |
-| `JWT_SECRET` / `USER_JWT_SECRET` | Dedicated separate secrets | `admin-auth`, `user-auth`, `video`, `category`, `file` | Isolated Admin Staff vs Consumer Subscriber JWT verification |
+| `JWT_SECRET` / `USER_JWT_SECRET` | Dedicated separate 256-bit secrets | `admin-auth`, `user-auth`, `video`, `category`, `file`, `playback-session` | Isolated Admin Staff vs Consumer Subscriber JWT verification (required) |
+| `AWS_ACCESS_KEY` / `AWS_SECRET_KEY` | Set in `.env` | Root Docker (MinIO), `file-service`, `transcoder-worker` | MinIO S3 object storage credentials (required) |
 | `AWS_ENDPOINT` / `CLOUDFRONT_URL` | `http://localhost:9000` / `http://localhost:9000/videos` | `file-service`, `video-service`, `transcoder-worker` | MinIO S3 & CDN base URL (`http://localhost:8080/videos` for Nginx Edge) |
-| `ENABLE_HLS_ENCRYPTION` | `true` (`!= "false"`) | `transcoder-worker` | Enables AES-128 HLS encryption during FFmpeg ABR packaging |
-| `HLS_DRM_SECRET` | `velorix_drm_master_secret_key` | `transcoder-worker`, `video-service` | Shared HMAC-SHA256 secret deriving per-video AES-128 keys |
+| `SECURE_LINK_SECRET` | Set in `.env` | `nginx-edge-cdn`, `file-service` | Shared `ngx_http_secure_link_module` signing secret (required) |
+| `ENABLE_HLS_ENCRYPTION` | `true` (`!= "false"`) | `transcoder-worker` | Enables AES-128 HLS packaging during FFmpeg ABR runs |
+| `HLS_DRM_SECRET` | Required 256-bit hex secret | `transcoder-worker`, `video-service` | Shared HMAC-SHA256 secret for authenticated AES-128 HLS key delivery |
+| `VITE_API_BASE_URL` / `VITE_API_PROXY_TARGET` | `/api` / `http://localhost:4000` | `frontend` | Browser API base URL & Vite dev proxy target |
 | `TRANSCODER_CONCURRENCY` | `1` | `transcoder-worker` | Parallel FFmpeg BullMQ jobs per worker instance |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | All Instrumented Services | Grafana Tempo OTLP/HTTP trace ingestion endpoint |
 
@@ -309,30 +314,42 @@ Streaming Admin Panel/
 
 ## 🚀 Quick Start & Launch Guide
 
-### 1. Start Backing Infrastructure & Observability Stack
+### 1. Copy `.env.example` to `.env` and Set Secrets
+```powershell
+# Root Docker & Nginx environment
+Copy-Item .env.example .env
+
+# Frontend & all backend microservices
+Copy-Item frontend/.env.example frontend/.env
+$services = @("api-gateway","admin-auth-service","video-service","category-service","file-service","search-service","engagement-service","user-auth-service","playback-session-service","transcoder-worker")
+foreach ($s in $services) { Copy-Item "backend/$s/.env.example" "backend/$s/.env" }
+```
+Replace all `CHANGE_ME` values in `.env` and each service's `.env` before starting (ensuring shared secrets like `JWT_SECRET`, `USER_JWT_SECRET`, `HLS_DRM_SECRET`, `SECURE_LINK_SECRET`, and MinIO/MySQL credentials match across services that share them).
+
+### 2. Start Backing Infrastructure & Observability Stack
 ```bash
 docker compose up -d
 docker compose -f docker-compose.observability.yml up -d
 ```
 
-### 2. Install Dependencies (Backend Services & Frontend)
+### 3. Install Dependencies (Backend Services & Frontend)
 ```powershell
 npm install --prefix frontend
 $services = @("api-gateway","admin-auth-service","video-service","category-service","file-service","search-service","engagement-service","user-auth-service","playback-session-service","transcoder-worker")
 foreach ($s in $services) { npm install --prefix "backend/$s" }
 ```
 
-### 3. Generate & Sync Prisma Client (Video & Category Services)
+### 4. Generate & Sync Prisma Client (Video & Category Services)
 ```bash
 cd backend/video-service && npx prisma generate && npx prisma db push
 ```
 
-### 4. Launch All Microservices + Both Frontend Portals
+### 5. Launch All Microservices + Both Frontend Portals
 ```bash
 npm run dev
 ```
 - **Consumer Streaming Portal:** `http://localhost:3001`
-- **Admin Operations Studio:** `http://localhost:3002` *(bootstrap the first Superadmin via `/api/auth/register` when admin collection is empty)*
+- **Admin Operations Studio:** `http://localhost:3002` *(bootstrap the first Superadmin via `POST /api/auth/register`, or set `SEED_ADMIN_EMAIL` & `SEED_ADMIN_PASSWORD` (min 12 chars) in `backend/admin-auth-service/.env`)*
 - **API Gateway:** `http://localhost:4000`
 - **Grafana (LGTM Dashboards):** `http://localhost:3000`
 
@@ -370,7 +387,7 @@ npm run dev
 | `PATCH` | `/api/user-auth/admin/users/:userId/status` | Staff JWT | Suspend/reactivate subscriber + instant Redis access block |
 | `POST` | `/api/user-auth/admin/users/:userId/logout-all` | Staff JWT | Force-logout subscriber from all devices immediately |
 
-### 3. Video Catalog, Series, Merchandising & DRM (`/api/videos`)
+### 3. Video Catalog, Series, Merchandising & Authenticated AES-128 HLS Key Delivery (`/api/videos`)
 | Method | Endpoint | Auth Required | Description |
 |---|---|---|---|
 | `GET` | `/api/videos` | Optional | Paginated videos (enforces release visibility for consumers; L1+L2 Redis cached) |
@@ -382,7 +399,7 @@ npm run dev
 | `DELETE` | `/api/videos/:id/subtitles/:language` | Staff JWT | Remove external subtitle track |
 | `POST` | `/api/videos/:id/view` | Optional | Increment buffered view count (`HINCRBY video:views:buffer`) |
 | `GET` | `/api/videos/transcode-progress/:videoId` | Public | Real-time SSE stream of FFmpeg `%` transcode progress |
-| `GET` | `/api/videos/hls-key/:videoId` | Optional | Retrieve HMAC-derived AES-128 HLS decryption key |
+| `GET` | `/api/videos/hls-key/:videoId` | Consumer / Staff JWT | Retrieve HMAC-derived AES-128 HLS decryption key |
 | `GET` | `/api/videos/series` | Optional | List Web Series containers & episodes |
 | `GET` | `/api/videos/merchandising/home` | Optional | Hero Spotlight slides, live Editorial Collections & catalog (Redis cached) |
 | `PUT` | `/api/videos/merchandising/hero-order` | Staff JWT | Reorder Hero Spotlight slides |
@@ -453,14 +470,14 @@ k6 run load-tests/hls-media-load.js
 npm --prefix backend/transcoder-worker exec tsx backend/transcoder-worker/scripts/transcoder-benchmark.ts
 ```
 
-### Measured Benchmark Results (12-Core Local Host)
+### Measured Benchmark Results (12-Core Local Host — Updated 2026-12-30)
 
 | Test | Scope | Throughput | Failure Rate | Latency / Speed |
 |---|---|---:|---:|---|
-| **`playback-heartbeat-load.js`** | 500 VUs (`1m 30s`) | `265.58 req/s` (`24,075` reqs) | **0.00%** | `med=4.68 ms`, **`p(95)=24.72 ms`** (**PASSED**) |
-| **`catalog-search-load.js`** | 250 VUs (`1m 00s`) | `270.98 req/s` (`16,392` reqs) | **0.00%** | `med=5.46 ms`, **`p(95)=53.77 ms`**, **`p(99)=98.45 ms`** (**PASSED**) |
-| **`hls-media-load.js` (MinIO)** | 150 VUs (`50s`) | **`78 MB/s`** (`4.0 GB` streamed) | **0.00%** | `p(90)=10.01 s`, `p(95)=11.51 s` |
-| **`hls-media-load.js` (Nginx `:8080`)** | 150 VUs (`50s`) | **`50 MB/s`** (`2.6 GB` streamed) | **0.00%** | `p(90)=11.95 s`, `p(95)=13.26 s` |
+| **`playback-heartbeat-load.js`** | 500 VUs (`1m 30s`) | `264.63 req/s` (`24,054` reqs) | **0.00%** | `med=4.06 ms`, **`p(95)=36.17 ms`**, **`p(99)=72.89 ms`** (**PASSED**) |
+| **`catalog-search-load.js`** | 250 VUs (`1m 00s`) | `264.16 req/s` (`15,884` reqs) | **0.00%** | `med=5.27 ms`, **`p(95)=125.75 ms`**, **`p(99)=300.30 ms`** (**PASSED**) |
+| **`hls-media-load.js` (Nginx `:8080`)** | 150 VUs (`50s`) | **`83 MB/s`** (`4.3 GB` streamed) | **0.00%** | `med=5.33 s`, `p(90)=8.67 s`, `p(95)=9.23 s` |
+| **`hls-media-load.js` (MinIO `:9000`)** | 150 VUs (`50s`) | **`83 MB/s`** (`4.2 GB` streamed) | **0.00%** | `med=4.36 s`, `p(90)=9.33 s`, `p(95)=10.02 s` |
 | **`transcoder-benchmark.ts`** | `10s` 1080p -> 4 ABR + Sprites | `1.40x` realtime (`Concurrency=1`) | **0%** | `7.14 s` single / `12.87 s` for 2 parallel (`1.55x` agg.) |
 | **`chaos-resilience-test.ps1`** | Live Opossum Fault Injection | All 8 Services Registered | **0%** | `CLOSED -> OPEN (degraded=True) -> CLOSED` verified |
 
