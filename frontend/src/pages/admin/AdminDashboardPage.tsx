@@ -84,6 +84,18 @@ export const AdminDashboardPage: React.FC = () => {
 
   useEffect(() => {
     fetchMetrics();
+    const livePoll = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      sessionService
+        .getActiveSessionsAdmin()
+        .then((sessRes) => {
+          if (sessRes?.success) {
+            setActiveStreamsCount(sessRes.totalActiveStreams || 0);
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => clearInterval(livePoll);
   }, [fetchMetrics]);
 
   const handleSyncSearch = async () => {

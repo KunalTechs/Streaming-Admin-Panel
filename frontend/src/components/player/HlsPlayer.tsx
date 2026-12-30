@@ -239,6 +239,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
   const hlsRef = useRef<Hls | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const startingSessionRef = useRef<boolean>(false);
   const viewRecordedForIdRef = useRef<string | null>(null);
   const creditsTriggeredRef = useRef<boolean>(false);
 
@@ -658,6 +659,34 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     }
   }, [src, videoId, effectiveUserId, userToken]);
 
+  const ensureActiveSession = useCallback(() => {
+    const video = videoRef.current;
+    if (sessionIdRef.current || startingSessionRef.current) return;
+    startingSessionRef.current = true;
+    sessionService
+      .startSession(videoId, effectiveUserId)
+      .then((sessionRes) => {
+        if (sessionRes && !sessionRes.success && sessionRes.error?.includes('Active Screen Limit Exceeded')) {
+          video?.pause();
+          setIsPlaying(false);
+          setScreenLimitError(sessionRes.error);
+        } else if (sessionRes?.sessionId) {
+          sessionIdRef.current = sessionRes.sessionId;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        startingSessionRef.current = false;
+      });
+  }, [videoId, effectiveUserId]);
+
+  const endActiveSession = useCallback(() => {
+    if (!sessionIdRef.current) return;
+    const idToEnd = sessionIdRef.current;
+    sessionIdRef.current = null;
+    sessionService.endSession(idToEnd, effectiveUserId).catch(() => {});
+  }, [effectiveUserId]);
+
   // Telemetry Heartbeat
   useEffect(() => {
     const engagementInterval = setInterval(() => {
@@ -677,7 +706,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     const sessionInterval = setInterval(() => {
       const video = videoRef.current;
       if (video && !video.paused && sessionIdRef.current) {
-        sessionService.heartbeat(sessionIdRef.current).then((res) => {
+        sessionService.heartbeat(sessionIdRef.current, videoId, effectiveUserId).then((res) => {
           if (!res.success) {
             video.pause();
             setIsPlaying(false);
@@ -690,11 +719,9 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     return () => {
       clearInterval(engagementInterval);
       clearInterval(sessionInterval);
-      if (sessionIdRef.current) {
-        sessionService.endSession(sessionIdRef.current).catch(() => {});
-      }
+      endActiveSession();
     };
-  }, [videoId, effectiveUserId]);
+  }, [videoId, effectiveUserId, endActiveSession]);
 
   // -------------------------------------------------------------
   // Player Controls Actions
@@ -740,27 +767,12 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       }
 
       // Background asynchronous session registration (non-blocking)
-      if (!sessionIdRef.current) {
-        sessionService.startSession(videoId).then((sessionRes) => {
-          if (sessionRes && !sessionRes.success && sessionRes.error?.includes('Active Screen Limit Exceeded')) {
-            video.pause();
-            setIsPlaying(false);
-            setScreenLimitError(sessionRes.error);
-          } else if (sessionRes?.sessionId) {
-            sessionIdRef.current = sessionRes.sessionId;
-          }
-        }).catch(() => {
-          // Graceful fallback for offline / unauthenticated viewing
-        });
-      }
+      ensureActiveSession();
     } else {
       video.pause();
       setIsPlaying(false);
       triggerPlayBurst('pause');
-      if (sessionIdRef.current) {
-        sessionService.endSession(sessionIdRef.current).catch(() => {});
-        sessionIdRef.current = null;
-      }
+      endActiveSession();
     }
   };
 
@@ -1135,6 +1147,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         onLoadedMetadata={() => videoRef.current && setDuration(videoRef.current.duration)}
         onPlay={() => {
           setIsPlaying(true);
+          ensureActiveSession();
           if (viewRecordedForIdRef.current !== videoId) {
             viewRecordedForIdRef.current = videoId;
             videoService
@@ -1147,9 +1160,13 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
               .catch(() => {});
           }
         }}
-        onPause={() => setIsPlaying(false)}
+        onPause={() => {
+          setIsPlaying(false);
+          endActiveSession();
+        }}
         onEnded={() => {
           setIsPlaying(false);
+          endActiveSession();
           if (onEnded) onEnded();
         }}
       >

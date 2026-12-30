@@ -15,16 +15,19 @@ const MAX_CONCURRENT_SCREENS = parseInt(process.env.MAX_CONCURRENT_SCREENS || "2
 const TTL_SECONDS = 15; // Heartbeat key expires in 15 seconds if client stops pinging
 
 const getUserId = (req: Request): string => {
-  if (req.body?.userId) return req.body.userId;
-  const token = req.cookies?.user_jwt || req.headers.authorization?.split(" ")[1];
+  const bearer = req.headers.authorization?.startsWith("Bearer ")
+    ? req.headers.authorization.split(" ")[1]
+    : undefined;
+  const token = bearer || req.cookies?.user_jwt;
   if (token) {
     try {
       const decoded = jwt.verify(token, env.USER_JWT_SECRET) as any;
       if (decoded && (decoded.id || decoded._id)) {
-        return decoded.id || decoded._id;
+        return String(decoded.id || decoded._id);
       }
     } catch (e) {}
   }
+  if (req.body?.userId) return String(req.body.userId);
   return "guest_user";
 };
 
@@ -90,8 +93,23 @@ export const heartbeat = async (req: Request, res: Response): Promise<Response |
       });
     }
 
-    // 2. Refresh session key with 15-second TTL
-    await redis.set(sessionKey, JSON.stringify({ videoId: videoId || 'unknown', timestamp: Date.now() }), "EX", TTL_SECONDS);
+    let resolvedVideoId = videoId ? String(videoId) : "";
+    if (!resolvedVideoId) {
+      const existingRaw = await redis.get(sessionKey);
+      if (existingRaw) {
+        try {
+          resolvedVideoId = JSON.parse(existingRaw)?.videoId || "";
+        } catch {}
+      }
+    }
+
+    // 2. Refresh session key with 15-second TTL while preserving videoId
+    await redis.set(
+      sessionKey,
+      JSON.stringify({ videoId: resolvedVideoId || "unknown", timestamp: Date.now() }),
+      "EX",
+      TTL_SECONDS
+    );
 
     return res.status(200).json({
       success: true,
@@ -166,6 +184,7 @@ const verifyAdminRole = (req: Request, res: Response): boolean => {
 export const listActiveSessionsAdmin = async (req: Request, res: Response): Promise<Response | void> => {
   if (!verifyAdminRole(req, res)) return;
   try {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     const keys = await redis.keys("active_screen:*:*");
     const sessions: {
       userId: string;

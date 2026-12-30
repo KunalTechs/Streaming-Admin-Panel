@@ -54,6 +54,19 @@ export const AdminEngagementPage: React.FC = () => {
 
   useEffect(() => {
     loadData(trendDays);
+    const livePoll = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      sessionService
+        .getActiveSessionsAdmin()
+        .then((sRes) => {
+          if (sRes?.success) {
+            setActiveSessions(sRes.sessions || []);
+            setMaxConcurrent(sRes.maxConcurrentPerAccount || 2);
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => clearInterval(livePoll);
   }, [loadData, trendDays]);
 
   const handleTerminateSession = async (userId: string, sessionId: string) => {
