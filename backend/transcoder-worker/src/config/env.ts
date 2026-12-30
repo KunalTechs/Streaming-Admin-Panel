@@ -32,4 +32,6 @@ export const env = {
   API_GATEWAY_URL: process.env.API_GATEWAY_URL || "http://localhost:4000",
   TRANSCODER_CONCURRENCY: parseInt(process.env.TRANSCODER_CONCURRENCY || "1", 10),
   ENABLE_HLS_ENCRYPTION: process.env.ENABLE_HLS_ENCRYPTION !== "false",
+  TRANSCODE_HW_ACCEL: (process.env.TRANSCODE_HW_ACCEL || "auto").trim().toLowerCase(),
+  S3_UPLOAD_CONCURRENCY: Math.max(1, parseInt(process.env.S3_UPLOAD_CONCURRENCY || "8", 10) || 8),
 };

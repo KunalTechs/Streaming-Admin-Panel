@@ -48,6 +48,53 @@ export interface TranscodeResult {
   maxResolution: string;
   hasFallbackPoster: boolean;
   isEncrypted: boolean;
+  encoderUsed?: H264EncoderName;
+}
+
+export type H264EncoderName = "h264_nvenc" | "h264_qsv" | "libx264";
+
+let cachedEncoderPromise: Promise<H264EncoderName> | null = null;
+
+async function probeEncoder(encoder: H264EncoderName): Promise<boolean> {
+  if (encoder === "libx264") return true;
+  try {
+    await execPromise(
+      `ffmpeg -v error -f lavfi -i color=c=black:s=256x144:d=0.2 -c:v ${encoder} -f null -`,
+      { timeout: 5000 }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function detectBestH264Encoder(): Promise<H264EncoderName> {
+  const mode = env.TRANSCODE_HW_ACCEL;
+  if (mode === "cpu" || mode === "libx264" || mode === "x264") {
+    return "libx264";
+  }
+  if (mode === "nvenc" || mode === "h264_nvenc") {
+    return (await probeEncoder("h264_nvenc")) ? "h264_nvenc" : "libx264";
+  }
+  if (mode === "qsv" || mode === "h264_qsv") {
+    return (await probeEncoder("h264_qsv")) ? "h264_qsv" : "libx264";
+  }
+
+  if (!cachedEncoderPromise) {
+    cachedEncoderPromise = (async (): Promise<H264EncoderName> => {
+      if (await probeEncoder("h264_nvenc")) {
+        console.log("🚀 Hardware encoder detected: h264_nvenc (NVIDIA NVENC)");
+        return "h264_nvenc";
+      }
+      if (await probeEncoder("h264_qsv")) {
+        console.log("🚀 Hardware encoder detected: h264_qsv (Intel QuickSync)");
+        return "h264_qsv";
+      }
+      console.log("⚙️ Hardware encoder unavailable; using software libx264");
+      return "libx264";
+    })();
+  }
+  return cachedEncoderPromise;
 }
 
 const LANGUAGE_MAP: Record<string, string> = {
@@ -336,6 +383,204 @@ const VIDEO_VARIANTS = [
   { name: "1080p", height: 1080, width: 1920, bandwidth: 5000000, bitrate: "5000k", maxrate: "5350k", bufsize: "7500k" },
 ];
 
+const selectActiveVariants = (effectiveHeight: number) => {
+  const capped = VIDEO_VARIANTS.filter((v) => v.height <= effectiveHeight);
+  return capped.length > 0 ? capped : [VIDEO_VARIANTS[0]];
+};
+
+const buildEncoderOptions = (
+  encoder: H264EncoderName,
+  variant: (typeof VIDEO_VARIANTS)[number],
+  gopFrames: number,
+  encryptionKeyInfoPath: string | null,
+  outputDir: string,
+  mapLabel: string
+): string[] => {
+  const common = [
+    "-map", mapLabel,
+    "-pix_fmt", "yuv420p",
+    "-g", String(gopFrames),
+    "-b:v", variant.bitrate,
+    "-maxrate", variant.maxrate,
+    "-bufsize", variant.bufsize,
+    "-hls_time", "10",
+    "-hls_list_size", "0",
+    ...(encryptionKeyInfoPath ? ["-hls_key_info_file", encryptionKeyInfoPath] : []),
+    "-hls_segment_filename", path.join(outputDir, `${variant.name}_%03d.ts`),
+  ];
+
+  if (encoder === "h264_nvenc") {
+    return ["-preset", "p4", "-rc", "vbr", "-cq", "23", "-forced-idr", "1", "-no-scenecut", "1", ...common];
+  }
+  if (encoder === "h264_qsv") {
+    return ["-preset", "faster", "-look_ahead", "0", ...common];
+  }
+  return ["-preset", "veryfast", "-keyint_min", String(gopFrames), "-sc_threshold", "0", ...common];
+};
+
+const writeThumbnailsVtt = async (
+  outputDir: string,
+  durationSeconds: number,
+  intervalSeconds: number
+): Promise<void> => {
+  try {
+    const cols = 10;
+    const rows = 10;
+    const cellW = 160;
+    const cellH = 90;
+    const cellsPerSheet = cols * rows;
+
+    const generatedFiles = (await fs.readdir(outputDir))
+      .filter((f) => /^sprites_\d+\.jpg$/i.test(f))
+      .sort();
+
+    if (generatedFiles.length === 0) {
+      console.warn("⚠️ No inline sprite sheets were generated.");
+      return;
+    }
+
+    const safeDuration = Math.max(1, Math.round(durationSeconds || 120));
+    const formatVttTime = (secs: number): string => {
+      const clamped = Math.max(0, secs);
+      const hrs = Math.floor(clamped / 3600);
+      const mins = Math.floor((clamped % 3600) / 60);
+      const s = Math.floor(clamped % 60);
+      const ms = Math.round((clamped - Math.floor(clamped)) * 1000);
+      return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
+    };
+
+    const totalFrames = Math.max(1, Math.ceil(safeDuration / intervalSeconds));
+    let vttContent = "WEBVTT\n\n";
+
+    for (let i = 0; i < totalFrames; i++) {
+      const sheetIdx = Math.floor(i / cellsPerSheet);
+      if (sheetIdx >= generatedFiles.length) break;
+      const posInSheet = i % cellsPerSheet;
+      const row = Math.floor(posInSheet / cols);
+      const col = posInSheet % cols;
+
+      const startSec = i * intervalSeconds;
+      const endSec = Math.min(safeDuration, (i + 1) * intervalSeconds);
+      const x = col * cellW;
+      const y = row * cellH;
+
+      vttContent += `${formatVttTime(startSec)} --> ${formatVttTime(endSec)}\n${generatedFiles[sheetIdx]}#xywh=${x},${y},${cellW},${cellH}\n\n`;
+    }
+
+    await fs.writeFile(path.join(outputDir, "thumbnails.vtt"), vttContent);
+    console.log(
+      `✅ Generated ${generatedFiles.length} inline sprite sheet(s) & thumbnails.vtt (${totalFrames} cues).`
+    );
+  } catch (err) {
+    const error = err as Error;
+    console.warn("⚠️ Scrubbing VTT generation skipped:", error.message);
+  }
+};
+
+const cleanupPartialHlsArtifacts = async (outputDir: string): Promise<void> => {
+  const files = await fs.readdir(outputDir).catch(() => []);
+  await Promise.all(
+    files
+      .filter((f) => /\.(ts|m3u8)$/i.test(f) && !/^sub_/i.test(f) || /^sprites_\d+\.jpg$/i.test(f))
+      .map((f) => fs.remove(path.join(outputDir, f)).catch(() => {}))
+  );
+};
+
+const runSinglePassEncode = (
+  videoId: string,
+  inputPath: string,
+  outputDir: string,
+  encoder: H264EncoderName,
+  activeVariants: typeof VIDEO_VARIANTS,
+  audioTracks: AudioTrackMetadata[],
+  gopFrames: number,
+  intervalSeconds: number,
+  encryptionKeyInfoPath: string | null
+): Promise<void> => {
+  return new Promise((resolve, reject) => {
+    const command = ffmpeg(inputPath);
+    activeJobs.set(videoId, command);
+
+    const splitCount = activeVariants.length + 1;
+    const splitLabels = activeVariants.map((v) => `[v_${v.name}]`).join("");
+    const filterParts: string[] = [
+      `[0:v:0]split=${splitCount}${splitLabels}[v_sprite]`,
+    ];
+
+    for (const variant of activeVariants) {
+      filterParts.push(
+        `[v_${variant.name}]scale=w='if(gt(iw/ih,${variant.width}/${variant.height})\\,min(iw\\,${variant.width})\\,-2)':h='if(gt(iw/ih,${variant.width}/${variant.height})\\,-2\\,min(ih\\,${variant.height}))':flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2[out_${variant.name}]`
+      );
+    }
+
+    filterParts.push(
+      `[v_sprite]fps=1/${intervalSeconds},scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2,format=yuv420p,tile=10x10[out_sprites]`
+    );
+
+    command.complexFilter(filterParts.join(";"));
+
+    for (const variant of activeVariants) {
+      command
+        .output(path.join(outputDir, `${variant.name}.m3u8`))
+        .noAudio()
+        .videoCodec(encoder)
+        .outputOptions(
+          ...buildEncoderOptions(
+            encoder,
+            variant,
+            gopFrames,
+            encryptionKeyInfoPath,
+            outputDir,
+            `[out_${variant.name}]`
+          )
+        );
+    }
+
+    // Inline scrubbing preview sprite sheets in the exact same decode pass
+    command
+      .output(path.join(outputDir, "sprites_%03d.jpg"))
+      .noAudio()
+      .outputOptions("-map", "[out_sprites]", "-q:v", "4", "-fps_mode", "vfr");
+
+    for (const track of audioTracks) {
+      command
+        .output(path.join(outputDir, `audio_${track.index}.m3u8`))
+        .noVideo()
+        .audioCodec("aac")
+        .outputOptions(
+          "-map", `0:a:${track.index}`,
+          "-b:a", "128k",
+          "-ac", "2",
+          "-ar", "48000",
+          "-hls_time", "10",
+          "-hls_list_size", "0",
+          "-hls_segment_filename", path.join(outputDir, `audio_${track.index}_%03d.ts`)
+        );
+    }
+
+    command
+      .on("start", (cmd: string) => console.log(`FFmpeg (${encoder}) started:`, cmd))
+      .on("progress", (progress: { percent?: number }) => {
+        if (progress.percent) {
+          const pct = Math.min(97, Math.max(1, Math.round(progress.percent)));
+          console.log(` processing ${videoId} [${encoder}]: ${pct}% done`);
+          const payload = JSON.stringify({ videoId, percent: pct, status: "TRANSCODING" });
+          redisClient.set(`transcode:progress:${videoId}`, payload, "EX", 3600).catch(() => {});
+          redisClient.publish("transcode-progress", payload);
+        }
+      })
+      .on("end", () => {
+        activeJobs.delete(videoId);
+        resolve();
+      })
+      .on("error", (err: Error) => {
+        activeJobs.delete(videoId);
+        reject(err);
+      })
+      .run();
+  });
+};
+
 export const transcodeHLS = async (
   videoId: string,
   inputPath: string,
@@ -343,10 +588,11 @@ export const transcodeHLS = async (
   externalSubtitles: LocalExternalSubtitle[] = []
 ): Promise<TranscodeResult> => {
   await fs.ensureDir(outputDir);
-  const [audioTracks, subtitleTracks, videoTechSpecs] = await Promise.all([
+  const [audioTracks, subtitleTracks, videoTechSpecs, preferredEncoder] = await Promise.all([
     probeAudioStreams(inputPath),
     extractAndPackageSubtitles(inputPath, outputDir, externalSubtitles),
     probeVideoTechnicalSpecs(inputPath),
+    detectBestH264Encoder(),
   ]);
 
   const hasFallbackPoster = await generateFallbackPosterFrame(
@@ -365,102 +611,82 @@ export const transcodeHLS = async (
     }
   }
 
-  return new Promise((resolve, reject) => {
-    const command = ffmpeg(inputPath);
-    activeJobs.set(videoId, command);
+  const activeVariants = selectActiveVariants(videoTechSpecs.effectiveHeight);
+  const safeDuration = Math.max(1, Math.round(videoTechSpecs.durationSeconds || 120));
+  const intervalSeconds = safeDuration <= 180 ? 2 : safeDuration <= 1800 ? 5 : 10;
+  const gopFrames = Math.max(24, Math.min(120, Math.round((videoTechSpecs.fps || 24) * 2)));
 
-    // 1. Add video-only ABR renditions (audio is packaged separately so tracks are never duplicated)
-    for (const variant of VIDEO_VARIANTS) {
-      const variantOptions = [
-        "-map", "0:v:0",
-        "-preset", "veryfast",
-        "-g", "48",
-        "-keyint_min", "48",
-        "-sc_threshold", "0",
-        "-b:v", variant.bitrate,
-        "-maxrate", variant.maxrate,
-        "-bufsize", variant.bufsize,
-        "-hls_time", "10",
-        "-hls_list_size", "0",
-        ...(encryptionKeyInfoPath ? ["-hls_key_info_file", encryptionKeyInfoPath] : []),
-        "-hls_segment_filename", path.join(outputDir, `${variant.name}_%03d.ts`),
-      ];
-      command
-        .output(path.join(outputDir, `${variant.name}.m3u8`))
-        .noAudio()
-        .videoFilters(`scale=-2:${variant.height}`)
-        .videoCodec("libx264")
-        .outputOptions(...variantOptions);
+  let encoderUsed: H264EncoderName = preferredEncoder;
+  try {
+    await runSinglePassEncode(
+      videoId,
+      inputPath,
+      outputDir,
+      preferredEncoder,
+      activeVariants,
+      audioTracks,
+      gopFrames,
+      intervalSeconds,
+      encryptionKeyInfoPath
+    );
+  } catch (err: any) {
+    if (preferredEncoder !== "libx264") {
+      console.warn(
+        `⚠️ Hardware encoder ${preferredEncoder} failed (${err?.message || err}). Falling back to libx264...`
+      );
+      await cleanupPartialHlsArtifacts(outputDir);
+      encoderUsed = "libx264";
+      await runSinglePassEncode(
+        videoId,
+        inputPath,
+        outputDir,
+        "libx264",
+        activeVariants,
+        audioTracks,
+        gopFrames,
+        intervalSeconds,
+        encryptionKeyInfoPath
+      );
+    } else {
+      const failPayload = JSON.stringify({
+        videoId,
+        percent: 0,
+        status: "FAILED",
+        error: err?.message || "Transcoding failed",
+      });
+      redisClient.set(`transcode:progress:${videoId}`, failPayload, "EX", 3600).catch(() => {});
+      redisClient.publish("transcode-progress", failPayload);
+      throw err;
     }
+  }
 
-    // 2. Add one AAC stereo HLS rendition per embedded audio track
-    for (const track of audioTracks) {
-      command
-        .output(path.join(outputDir, `audio_${track.index}.m3u8`))
-        .noVideo()
-        .audioCodec("aac")
-        .outputOptions(
-          "-map", `0:a:${track.index}`,
-          "-b:a", "128k",
-          "-ac", "2",
-          "-ar", "48000",
-          "-hls_time", "10",
-          "-hls_list_size", "0",
-          "-hls_segment_filename", path.join(outputDir, `audio_${track.index}_%03d.ts`)
-        );
-    }
+  console.log(` Individual video, audio & inline sprites generated (${encoderUsed}). Creating master playlist...`);
+  await fs.remove(path.join(outputDir, "enc.key")).catch(() => {});
+  await fs.remove(path.join(outputDir, "enc.keyinfo")).catch(() => {});
+  await createMasterPlaylist(outputDir, audioTracks, subtitleTracks, activeVariants);
+  await writeThumbnailsVtt(outputDir, videoTechSpecs.durationSeconds, intervalSeconds);
 
-    command
-      .on("start", (cmd: string) => console.log("FFmpeg started:", cmd))
-      .on("progress", (progress: { percent?: number }) => {
-        if (progress.percent) {
-          const pct = Math.min(97, Math.max(1, Math.round(progress.percent)));
-          console.log(` processing ${videoId}: ${pct}% done`);
-          const payload = JSON.stringify({ videoId, percent: pct, status: "TRANSCODING" });
-          redisClient.set(`transcode:progress:${videoId}`, payload, "EX", 3600).catch(() => {});
-          redisClient.publish("transcode-progress", payload);
-        }
-      })
-      .on("end", async () => {
-        activeJobs.delete(videoId);
-        console.log(` Individual video & audio variants generated. Creating master playlist...`);
-        try {
-          // Ensure raw key artifacts are never uploaded to public S3 storage
-          await fs.remove(path.join(outputDir, "enc.key")).catch(() => {});
-          await fs.remove(path.join(outputDir, "enc.keyinfo")).catch(() => {});
-          await createMasterPlaylist(outputDir, audioTracks, subtitleTracks);
-          await generateScrubbingSprites(inputPath, outputDir, videoTechSpecs.durationSeconds);
-          const uploadingPayload = JSON.stringify({ videoId, percent: 98, status: "UPLOADING" });
-          redisClient.set(`transcode:progress:${videoId}`, uploadingPayload, "EX", 3600).catch(() => {});
-          redisClient.publish("transcode-progress", uploadingPayload);
-          resolve({
-            audioTracks,
-            subtitleTracks,
-            durationSeconds: videoTechSpecs.durationSeconds,
-            fps: videoTechSpecs.fps,
-            maxResolution: videoTechSpecs.maxResolution,
-            hasFallbackPoster,
-            isEncrypted: Boolean(encryptionKeyInfoPath),
-          });
-        } catch (error) {
-          reject(error);
-        }
-      })
-      .on("error", (err: Error) => {
-        activeJobs.delete(videoId);
-        const failPayload = JSON.stringify({ videoId, percent: 0, status: "FAILED", error: err.message });
-        redisClient.set(`transcode:progress:${videoId}`, failPayload, "EX", 3600).catch(() => {});
-        redisClient.publish("transcode-progress", failPayload);
-        reject(err);
-      })
-      .run();
-  });
+  const uploadingPayload = JSON.stringify({ videoId, percent: 98, status: "UPLOADING" });
+  redisClient.set(`transcode:progress:${videoId}`, uploadingPayload, "EX", 3600).catch(() => {});
+  redisClient.publish("transcode-progress", uploadingPayload);
+
+  return {
+    audioTracks,
+    subtitleTracks,
+    durationSeconds: videoTechSpecs.durationSeconds,
+    fps: videoTechSpecs.fps,
+    maxResolution: videoTechSpecs.maxResolution,
+    hasFallbackPoster,
+    isEncrypted: Boolean(encryptionKeyInfoPath),
+    encoderUsed,
+  };
 };
 
 const createMasterPlaylist = async (
   outputDir: string,
   audioTracks: AudioTrackMetadata[] = [],
-  subtitleTracks: SubtitleTrackMetadata[] = []
+  subtitleTracks: SubtitleTrackMetadata[] = [],
+  variants: typeof VIDEO_VARIANTS = VIDEO_VARIANTS
 ): Promise<void> => {
   const hasAudio = audioTracks.length > 0;
   const hasSubtitles = subtitleTracks.length > 0;
@@ -489,7 +715,7 @@ const createMasterPlaylist = async (
     }
   }
 
-  for (const variant of VIDEO_VARIANTS) {
+  for (const variant of variants) {
     const attrs = [
       `BANDWIDTH=${variant.bandwidth}`,
       `RESOLUTION=${variant.width}x${variant.height}`,
@@ -501,76 +727,6 @@ const createMasterPlaylist = async (
   }
 
   await fs.writeFile(path.join(outputDir, "master.m3u8"), lines.join("\n"));
-};
-
-const generateScrubbingSprites = async (
-  inputPath: string,
-  outputDir: string,
-  durationSeconds: number = 0
-): Promise<void> => {
-  try {
-    const safeDuration = Math.max(1, Math.round(durationSeconds || 120));
-    const intervalSeconds =
-      safeDuration <= 180 ? 2 : safeDuration <= 1800 ? 5 : 10;
-    const cols = 10;
-    const rows = 10;
-    const cellW = 160;
-    const cellH = 90;
-    const cellsPerSheet = cols * rows;
-
-    console.log(
-      `🖼️ Generating Scrubbing Preview Sprite Sheets (${intervalSeconds}s interval, ${cols}x${rows} tiles)...`
-    );
-    const spritePattern = path.join(outputDir, "sprites_%03d.jpg");
-    const vttFile = path.join(outputDir, "thumbnails.vtt");
-
-    const command = `ffmpeg -i "${inputPath}" -vf "fps=1/${intervalSeconds},scale=${cellW}:${cellH}:force_original_aspect_ratio=decrease,pad=${cellW}:${cellH}:(ow-iw)/2:(oh-ih)/2,tile=${cols}x${rows}" -q:v 4 "${spritePattern}" -y`;
-    await execPromise(command);
-
-    const generatedFiles = (await fs.readdir(outputDir))
-      .filter((f) => /^sprites_\d+\.jpg$/i.test(f))
-      .sort();
-
-    if (generatedFiles.length === 0) {
-      console.warn("⚠️ No sprite sheets were generated.");
-      return;
-    }
-
-    const formatVttTime = (secs: number): string => {
-      const clamped = Math.max(0, secs);
-      const hrs = Math.floor(clamped / 3600);
-      const mins = Math.floor((clamped % 3600) / 60);
-      const s = Math.floor(clamped % 60);
-      const ms = Math.round((clamped - Math.floor(clamped)) * 1000);
-      return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
-    };
-
-    const totalFrames = Math.max(1, Math.ceil(safeDuration / intervalSeconds));
-    let vttContent = "WEBVTT\n\n";
-
-    for (let i = 0; i < totalFrames; i++) {
-      const sheetIdx = Math.floor(i / cellsPerSheet);
-      if (sheetIdx >= generatedFiles.length) break;
-      const posInSheet = i % cellsPerSheet;
-      const row = Math.floor(posInSheet / cols);
-      const col = posInSheet % cols;
-
-      const startSec = i * intervalSeconds;
-      const endSec = Math.min(safeDuration, (i + 1) * intervalSeconds);
-      const x = col * cellW;
-      const y = row * cellH;
-
-      vttContent += `${formatVttTime(startSec)} --> ${formatVttTime(endSec)}\n${generatedFiles[sheetIdx]}#xywh=${x},${y},${cellW},${cellH}\n\n`;
-    }
-
-    await fs.writeFile(vttFile, vttContent);
-    console.log(
-      `✅ Generated ${generatedFiles.length} sprite sheet(s) & thumbnails.vtt (${totalFrames} cues).`
-    );
-  } catch (err) {
-    const error = err as Error;
-    console.warn("⚠️ Scrubbing preview generation skipped:", error.message);
-  }
 };
 
 export const deriveHlsEncryptionKey = (videoId: string): Buffer => {
@@ -637,7 +793,7 @@ const parseFpsRatio = (rateStr?: string): number | null => {
 
 const probeVideoTechnicalSpecs = async (
   inputPath: string
-): Promise<{ durationSeconds: number; fps: number | null; maxResolution: string }> => {
+): Promise<{ durationSeconds: number; fps: number | null; effectiveHeight: number; maxResolution: string }> => {
   try {
     const command = `ffprobe -v quiet -print_format json -show_streams -select_streams v:0 -show_format "${inputPath}"`;
     const { stdout } = await execPromise(command);
@@ -645,15 +801,26 @@ const probeVideoTechnicalSpecs = async (
     const stream = Array.isArray(parsed.streams) ? parsed.streams[0] || {} : {};
     const durationSeconds = Math.max(0, Math.round(Number(parsed.format?.duration) || 0));
     const fps = parseFpsRatio(stream.avg_frame_rate || stream.r_frame_rate);
+    const srcWidth = Number(stream.width) || 1920;
     const srcHeight = Number(stream.height) || 1080;
 
-    // Max output rendition in VIDEO_VARIANTS is 1080p; report accurate highest delivered tier
-    const maxResolution =
-      srcHeight >= 1080 ? "1080p" : srcHeight >= 720 ? "720p" : srcHeight >= 480 ? "480p" : "360p";
+    // Account for 2.39:1 cinemascope crops (e.g. 1920x800) so widescreen 1080p stays 1080p
+    const widthMappedHeight =
+      srcWidth >= 1900 ? 1080 : srcWidth >= 1260 ? 720 : srcWidth >= 840 ? 480 : 360;
+    const effectiveHeight = Math.max(srcHeight, widthMappedHeight);
 
-    return { durationSeconds, fps, maxResolution };
+    const maxResolution =
+      effectiveHeight >= 1080
+        ? "1080p"
+        : effectiveHeight >= 720
+        ? "720p"
+        : effectiveHeight >= 480
+        ? "480p"
+        : "360p";
+
+    return { durationSeconds, fps, effectiveHeight, maxResolution };
   } catch {
-    return { durationSeconds: 0, fps: null, maxResolution: "1080p" };
+    return { durationSeconds: 0, fps: null, effectiveHeight: 1080, maxResolution: "1080p" };
   }
 };
 

@@ -1,7 +1,7 @@
 import path from "path";
 import {
   downloadVideoFromS3,
-  uploadFolderToS3,
+  SegmentUploadPipeline,
   deleteFileFromS3,
 } from "../services/s3.service.js";
 import {
@@ -95,9 +95,26 @@ const executeVideoJob = async (
       }
     }
 
+    const destinationFolder = `processed/${videoId}`;
+    const uploadPipeline = new SegmentUploadPipeline(outputDir, destinationFolder);
+    uploadPipeline.start();
+
     console.log(
-      `Transcoding ${videoId} to multi-resolution HLS (360p, 480p, 720p, 1080p) with multi-audio & multi-subtitles...`
+      `Transcoding ${videoId} to source-capped HLS (single-decode + inline sprites + streaming S3 upload)...`
     );
+    let transcodeResult;
+    try {
+      transcodeResult = await transcodeHLS(
+        videoId,
+        inputPath,
+        outputDir,
+        localExternalSubtitles
+      );
+    } catch (err) {
+      await uploadPipeline.stop().catch(() => {});
+      throw err;
+    }
+
     const {
       audioTracks,
       subtitleTracks,
@@ -106,16 +123,11 @@ const executeVideoJob = async (
       maxResolution,
       hasFallbackPoster,
       isEncrypted,
-    } = await transcodeHLS(
-      videoId,
-      inputPath,
-      outputDir,
-      localExternalSubtitles
-    );
+    } = transcodeResult;
 
-    const destinationFolder = `processed/${videoId}`;
-    console.log(`Uploading HLS segments to S3: ${destinationFolder}...`);
-    await uploadFolderToS3(outputDir, destinationFolder);
+    console.log(`Flushing remaining HLS manifests & segments to S3: ${destinationFolder}...`);
+    const uploadedCount = await uploadPipeline.stopAndFlushRemaining();
+    console.log(`✅ Uploaded ${uploadedCount} HLS/sprite asset(s) to S3.`);
 
     console.log(`Cleaning up S3: Deleting raw video & raw external subtitle files...`);
     await deleteFileFromS3(s3Key);
