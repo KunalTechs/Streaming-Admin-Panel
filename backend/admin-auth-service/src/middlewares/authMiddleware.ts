@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import Admin, { IAdmin } from "../models/Admin.js"; 
 import jwt, { JwtPayload } from "jsonwebtoken";
+import { env } from "../config/env.js";
 import {
   checkAdminSessionGuard,
   getAdminProfileCache,
@@ -28,7 +29,7 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
       return res.status(401).json({ message: "Not authorized, no token found" });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as DecodedToken;
+    const decoded = jwt.verify(token, env.JWT_SECRET) as DecodedToken;
 
     const guard = await checkAdminSessionGuard(decoded.id, decoded.iat);
     if (guard.blocked) {
@@ -70,7 +71,7 @@ export const optionalProtect = async (req: Request, res: Response, next: NextFun
     }
 
     if (token) {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as DecodedToken;
+      const decoded = jwt.verify(token, env.JWT_SECRET) as DecodedToken;
       const currentAdmin = await Admin.findById(decoded.id).select("-password");
       if (currentAdmin) {
         req.admin = currentAdmin as IAdmin;

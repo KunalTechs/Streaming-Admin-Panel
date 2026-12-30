@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { Redis } from "ioredis";
 import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
+import { env } from "../config/env.js";
 
 const redis = new Redis({
   host: process.env.REDIS_HOST || "localhost",
@@ -18,7 +19,7 @@ const getUserId = (req: Request): string => {
   const token = req.cookies?.user_jwt || req.headers.authorization?.split(" ")[1];
   if (token) {
     try {
-      const decoded = jwt.decode(token) as any;
+      const decoded = jwt.verify(token, env.USER_JWT_SECRET) as any;
       if (decoded && (decoded.id || decoded._id)) {
         return decoded.id || decoded._id;
       }
@@ -133,7 +134,7 @@ export const generateStreamToken = async (req: Request, res: Response): Promise<
 
     const streamToken = jwt.sign(
       { videoId, userId, timestamp: Date.now() },
-      process.env.USER_JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated",
+      env.USER_JWT_SECRET,
       { expiresIn: "4h" }
     );
 
@@ -150,7 +151,7 @@ const verifyAdminRole = (req: Request, res: Response): boolean => {
     return false;
   }
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as any;
+    const decoded = jwt.verify(token, env.JWT_SECRET) as any;
     if (!decoded || (decoded.role !== "admin" && decoded.role !== "superadmin")) {
       res.status(403).json({ success: false, error: "Admin or Superadmin role required" });
       return false;

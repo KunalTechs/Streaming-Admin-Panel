@@ -17,7 +17,6 @@ export interface ExternalSubtitleTrack {
 
 export interface VideoAuthor {
   username?: string;
-  email?: string;
 }
 
 export interface Series {
@@ -47,7 +46,7 @@ export interface Video {
   id: string;
   title: string;
   description?: string;
-  filename: string;
+  filename?: string;
   url: string;
   hlsUrl?: string | null;
   thumbnailUrl?: string | null;

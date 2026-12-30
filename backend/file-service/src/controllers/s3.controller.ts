@@ -13,6 +13,8 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client } from "../config/s3.js";
+import { env } from "../config/env.js";
+import { ensureBucket, resetBucketReady } from "../ensureBucket.js";
 import { v4 as uuidv4 } from "uuid";
 import crypto from "crypto";
 
@@ -44,10 +46,11 @@ export const generatePresignedUrl = async (req: Request, res: Response): Promise
             else fileType = "application/octet-stream";
         }
 
+        await ensureBucket();
         const fileKey = `${folder}/${uuidv4()}-${fileName}`;
 
         const command = new PutObjectCommand({
-            Bucket: process.env.AWS_S3_BUCKET || "videos",
+            Bucket: env.AWS_S3_BUCKET,
             Key: fileKey,
             ContentType: fileType,
         });
@@ -57,7 +60,7 @@ export const generatePresignedUrl = async (req: Request, res: Response): Promise
         return res.status(200).json({
             uploadUrl,
             fileKey,
-            cdnUrl: `${process.env.CLOUDFRONT_URL || "http://localhost:9000"}/${fileKey}`
+            cdnUrl: `${env.CLOUDFRONT_URL}/${fileKey}`
         });
     } catch (error) {
         console.error("S3 Presigned URL Error:", error);
@@ -88,9 +91,10 @@ export const initiateMultipartUpload = async (req: Request, res: Response): Prom
             else fileType = "application/octet-stream";
         }
 
+        await ensureBucket();
         const fileKey = `${folder}/${uuidv4()}-${fileName}`;
         const command = new CreateMultipartUploadCommand({
-            Bucket: process.env.AWS_S3_BUCKET || "videos",
+            Bucket: env.AWS_S3_BUCKET,
             Key: fileKey,
             ContentType: fileType,
         });
@@ -187,7 +191,7 @@ export const generateSignedHlsUrl = async (req: Request, res: Response): Promise
         const { fileKey, ttlSeconds = 3600 } = req.body;
         if (!fileKey) return res.status(400).json({ error: "fileKey is required" });
 
-        const secret = process.env.SECURE_LINK_SECRET || "secret_signing_key";
+        const secret = env.SECURE_LINK_SECRET;
         const expires = Math.floor(Date.now() / 1000) + parseInt(ttlSeconds.toString(), 10);
         const uri = `/${fileKey.replace(/^\//, "")}`;
 
@@ -198,7 +202,7 @@ export const generateSignedHlsUrl = async (req: Request, res: Response): Promise
             .replace(/\+/g, "-")
             .replace(/\//g, "_");
 
-        const cdnBase = process.env.CDN_URL || "http://localhost:8080";
+        const cdnBase = env.CDN_URL;
         const signedUrl = `${cdnBase}${uri}?st=${hash}&expires=${expires}`;
 
         return res.status(200).json({ signedUrl, expires });
@@ -210,10 +214,11 @@ export const generateSignedHlsUrl = async (req: Request, res: Response): Promise
 
 export const listBucketObjects = async (req: Request, res: Response): Promise<Response | void> => {
     try {
+        await ensureBucket();
         const prefix = String(req.query.prefix || "").trim();
         const maxKeys = Math.min(500, Math.max(1, parseInt(String(req.query.maxKeys || "250"), 10) || 250));
         const command = new ListObjectsV2Command({
-            Bucket: process.env.AWS_S3_BUCKET || "videos",
+            Bucket: env.AWS_S3_BUCKET,
             ...(prefix ? { Prefix: prefix } : {}),
             MaxKeys: maxKeys,
         });
@@ -225,7 +230,10 @@ export const listBucketObjects = async (req: Request, res: Response): Promise<Re
         }));
         const totalBytes = objects.reduce((acc, o) => acc + o.size, 0);
         return res.status(200).json({ success: true, objects, totalBytes, isTruncated: Boolean(response.IsTruncated) });
-    } catch (error) {
+    } catch (error: any) {
+        if (error?.Code === "NoSuchBucket" || error?.name === "NoSuchBucket") {
+            resetBucketReady();
+        }
         console.error("S3 List Objects Error:", error);
         return res.status(500).json({ error: "Failed to list S3 storage objects" });
     }

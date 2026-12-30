@@ -45,7 +45,7 @@ http {
 
             # Validate Secure Link Token when supplied (?st=...&expires=...)
             secure_link $arg_st,$arg_expires;
-            secure_link_md5 "$arg_expires$uri secret_signing_key";
+            secure_link_md5 "$arg_expires$uri ${SECURE_LINK_SECRET}";
             set $sig_check "${arg_st}:${secure_link}";
 
             if ($secure_link = "0") {

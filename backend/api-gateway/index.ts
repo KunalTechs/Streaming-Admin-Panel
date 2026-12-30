@@ -1,4 +1,5 @@
 import "./src/config/tracing.js";
+import "./src/config/env.js";
 import express, { Request, Response, NextFunction } from "express";
 import 'dotenv/config';
 import http from "http";
@@ -40,8 +41,8 @@ const proxyHttpAgent = new http.Agent({
 });
 
 // Security and Logging Middleware
-app.use(helmet());
-app.use(cors());
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(cors({ origin: true, credentials: true }));
 app.use(morgan('dev'));
 app.use(metricsMiddleware);
 

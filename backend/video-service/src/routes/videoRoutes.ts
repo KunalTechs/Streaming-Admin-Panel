@@ -12,7 +12,7 @@ import {
   reorderCollections,
   deleteCollection,
 } from "../controllers/merchandisingController.js";
-import { isAdmin, verifyToken, optionalVerifyToken } from "../middleware/verifyToken.js";
+import { isAdmin, verifyToken, optionalVerifyToken, verifyStreamKeyToken } from "../middleware/verifyToken.js";
 
 const router = express.Router();
 
@@ -75,7 +75,7 @@ router.get('/', optionalVerifyToken, getVideos);
 // Real-time SSE Transcoding Progress Stream
 router.get("/transcode-progress/:videoId", streamTranscodeProgress);
 
-// AES-128 DRM Decryption Key Route for HLS Player
-router.get("/hls-key/:videoId", getHlsDecryptionKey);
+// AES-128 HLS Encryption Key Route for HLS Player (JWT Protected)
+router.get("/hls-key/:videoId", verifyStreamKeyToken, getHlsDecryptionKey);
 
 export default router;

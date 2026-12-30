@@ -34,6 +34,12 @@ export const HotstarSidebar: React.FC<HotstarSidebarProps> = () => {
     fetchWatchlist(viewerProfileId);
   }, [viewerProfileId, fetchWatchlist]);
 
+  useEffect(() => {
+    const openAuth = () => setIsAuthModalOpen(true);
+    window.addEventListener('velorix:open-consumer-auth', openAuth);
+    return () => window.removeEventListener('velorix:open-consumer-auth', openAuth);
+  }, []);
+
   // Active navigation determination
   const filterParam = searchParams.get('filter');
   const pathSegment = location.pathname.replace(/^\//, '');

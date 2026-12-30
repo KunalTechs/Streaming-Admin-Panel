@@ -22,6 +22,7 @@ import {
 import { engagementService } from '../../services/engagement.service';
 import { sessionService } from '../../services/session.service';
 import { videoService } from '../../services/video.service';
+import { API_BASE_URL } from '../../services/api.client';
 import { ExternalSubtitleTrack } from '../../types/video.types';
 import { useUserAuthStore } from '../../store/useUserAuthStore';
 
@@ -200,6 +201,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   // Sessions & Resuming
   const [hasResumed, setHasResumed] = useState(false);
   const [screenLimitError, setScreenLimitError] = useState<string | null>(null);
+  const [authRequiredError, setAuthRequiredError] = useState<string | null>(null);
   const [bufferHealth, setBufferHealth] = useState<string>('Good');
 
   // Load Trick-Play Sprite VTT Index (completely decoupled from HLS stream)
@@ -256,7 +258,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     }
   }, [currentTime, creditsStartSec, onCreditsReached]);
 
-  const { activeProfile } = useUserAuthStore();
+  const { activeProfile, userToken } = useUserAuthStore();
   const effectiveUserId = activeProfile?._id || userId;
 
   // Speeds supported
@@ -393,6 +395,8 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     const video = videoRef.current;
     if (!video || !src) return;
 
+    setScreenLimitError(null);
+    setAuthRequiredError(null);
     const isHls = src.includes('.m3u8') || src.includes('m3u8');
 
     if (isHls && Hls.isSupported()) {
@@ -406,8 +410,18 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
           ? { abrEwmaDefaultEstimate: savedBw }
           : {}),
         xhrSetup: (xhr, reqUrl) => {
-          if (reqUrl.includes('/api/videos/hls-key/')) {
+          if (reqUrl.includes('/api/videos/hls-key/') || reqUrl.includes('/videos/hls-key/')) {
             xhr.withCredentials = true;
+            const authToken =
+              import.meta.env.MODE === 'admin'
+                ? localStorage.getItem('token')
+                : userToken || localStorage.getItem('user_token');
+            if (authToken) {
+              xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+            }
+            if (activeProfile?._id) {
+              xhr.setRequestHeader('X-Profile-Id', activeProfile._id);
+            }
           }
         },
       });
@@ -538,11 +552,88 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         }
       });
 
+      let networkErrorRetries = 0;
+      let keyRefreshAttempted = false;
+      let isRefreshingKeyAuth = false;
+      let isDestroyed = false;
+
       hls.on(Hls.Events.ERROR, (event, data) => {
+        if (isDestroyed) return;
+
+        // Handle unauthorized/expired key fetch immediately instead of spamming retries
+        if (
+          data.details === Hls.ErrorDetails.KEY_LOAD_ERROR &&
+          (data.response?.code === 401 || data.response?.code === 403)
+        ) {
+          if (isRefreshingKeyAuth) return;
+
+          if (!keyRefreshAttempted && import.meta.env.MODE !== 'admin') {
+            keyRefreshAttempted = true;
+            isRefreshingKeyAuth = true;
+            hls.stopLoad();
+
+            const refreshToken = localStorage.getItem('user_refresh_token');
+            fetch(`${API_BASE_URL}/user-auth/refresh`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+            })
+              .then(async (res) => {
+                if (!res.ok) throw new Error('Refresh failed');
+                const refreshData = await res.json();
+                if (!refreshData?.token) throw new Error('No access token returned');
+                localStorage.setItem('user_token', refreshData.token);
+                if (refreshData.refreshToken) {
+                  localStorage.setItem('user_refresh_token', refreshData.refreshToken);
+                }
+                useUserAuthStore.setState({
+                  userToken: refreshData.token,
+                  isAuthenticated: true,
+                });
+                if (!isDestroyed) {
+                  isRefreshingKeyAuth = false;
+                  hls.startLoad();
+                }
+              })
+              .catch(() => {
+                if (isDestroyed) return;
+                isRefreshingKeyAuth = false;
+                localStorage.removeItem('user_refresh_token');
+                useUserAuthStore.getState().logout();
+                video.pause();
+                setIsPlaying(false);
+                hls.destroy();
+                setAuthRequiredError(
+                  'Your session expired or is signed out. Please sign in to stream AES-128 encrypted videos.'
+                );
+              });
+            return;
+          }
+
+          video.pause();
+          setIsPlaying(false);
+          hls.destroy();
+          if (data.response?.code === 403) {
+            setScreenLimitError(
+              'Access denied for this encrypted stream (Kids Safe Mode or account restriction).'
+            );
+          } else {
+            setAuthRequiredError('Sign in to your Velorix account to stream encrypted videos.');
+          }
+          return;
+        }
+
         if (data.fatal) {
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
-              hls.startLoad();
+              if (networkErrorRetries < 2) {
+                networkErrorRetries += 1;
+                hls.startLoad();
+              } else {
+                hls.destroy();
+                setScreenLimitError('Playback Error: Unable to load video stream or decryption key. Please verify you are signed in.');
+              }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
               hls.recoverMediaError();
@@ -556,6 +647,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       });
 
       return () => {
+        isDestroyed = true;
         hls.destroy();
       };
     } else {
@@ -564,7 +656,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       setLevels([{ id: 0, name: '1080p' }, { id: 1, name: '720p' }]);
       setCurrentLevel(0);
     }
-  }, [src, videoId, effectiveUserId]);
+  }, [src, videoId, effectiveUserId, userToken]);
 
   // Telemetry Heartbeat
   useEffect(() => {
@@ -1152,13 +1244,32 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         </div>
       </div>
 
+      {/* Sign-In Required Overlay for Encrypted Streams */}
+      {authRequiredError && (
+        <div className="absolute inset-0 z-40 bg-[#0b040e]/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center animate-fadeIn">
+          <div className="w-16 h-16 rounded-full bg-purple-900/35 border border-purple-400/40 flex items-center justify-center text-purple-300 mb-4 shadow-lg shadow-purple-950/60">
+            <Shield className="w-8 h-8" />
+          </div>
+          <h3 className="text-xl font-bold font-display text-white mb-2">Sign In Required to Stream</h3>
+          <p className="text-xs text-rose-200/70 max-w-md mb-6 leading-relaxed">
+            {authRequiredError}
+          </p>
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent('velorix:open-consumer-auth'))}
+            className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-purple-700 to-rose-700 hover:from-purple-600 hover:to-rose-600 text-white font-semibold text-xs transition shadow-lg shadow-purple-950/80 border border-purple-400/30"
+          >
+            Sign In to Play
+          </button>
+        </div>
+      )}
+
       {/* Screen Limit Overlay Error */}
-      {screenLimitError && (
+      {screenLimitError && !authRequiredError && (
         <div className="absolute inset-0 z-40 bg-[#0b040e]/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center animate-fadeIn">
           <div className="w-16 h-16 rounded-full bg-rose-900/30 border border-rose-500/40 flex items-center justify-center text-rose-300 mb-4 shadow-lg shadow-rose-950/60">
             <Tv className="w-8 h-8" />
           </div>
-          <h3 className="text-xl font-bold font-display text-white mb-2">Active Stream Limit Reached</h3>
+          <h3 className="text-xl font-bold font-display text-white mb-2">Playback Unavailable</h3>
           <p className="text-xs text-rose-200/70 max-w-md mb-6 leading-relaxed">
             {screenLimitError}
           </p>
@@ -1220,7 +1331,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#180820]/90 backdrop-blur-md border border-purple-500/30 text-xs font-bold text-rose-200">
               <Shield className="w-3.5 h-3.5 text-purple-400" />
-              <span>{isEncrypted ? 'AES-128 DRM' : 'HLS Adaptive'}</span>
+              <span>{isEncrypted ? 'AES-128 HLS Encrypted' : 'HLS Adaptive'}</span>
             </div>
           </div>
         </div>

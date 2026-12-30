@@ -91,7 +91,11 @@ export const ProfileSelectorModal: React.FC<ProfileSelectorModalProps> = ({ isOp
         setError('Failed to create profile');
       }
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to create profile');
+      setError(
+        err.response?.data?.error ||
+          err.response?.data?.message ||
+          'Failed to create profile'
+      );
     } finally {
       setLoading(false);
     }

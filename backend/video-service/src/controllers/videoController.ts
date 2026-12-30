@@ -1,16 +1,18 @@
 import { Request, Response } from "express";
 import prisma from "../config/prisma.js";
+import { env } from "../config/env.js";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { Redis } from "ioredis";
-import { invalidateVideoCache, recordViewInRedis, withVideoReadCache } from "../config/redis.js";
+import { invalidateVideoCache, recordViewInRedis, videoRedis, withVideoReadCache } from "../config/redis.js";
 import {
   buildLiveVisibilityWhere,
   isRecordLive,
   normalizePublishStatus,
   parseOptionalDate,
 } from "../utils/publishFilter.js";
+import { isStaffCaller, sanitizeVideoForCaller } from "../utils/sanitizeVideo.js";
 
 const extractS3Key = (url: string | null): string | null => {
   if (!url) return null;
@@ -432,6 +434,7 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
   try {
     const adminId = req.user?.id;
     const role = req.user?.role;
+    const isStaff = isStaffCaller(req);
     const {
       page = 1,
       limit = 10,
@@ -446,7 +449,7 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
 
     const p = parseInt(page as string) || 1;
     const l = parseInt(limit as string) || 10;
-    const enforcePublished = !req.user || publishedOnly === "true";
+    const enforcePublished = !isStaff || publishedOnly === "true";
 
     const runQuery = async () => {
       const queryFilter: any = {
@@ -469,14 +472,14 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
         ? [{ views: "desc" as const }, { createdAt: "desc" as const }]
         : { createdAt: "desc" as const };
 
-      const [videos, total] = await Promise.all([
+      const [rawVideos, total] = await Promise.all([
         prisma.video.findMany({
           where: queryFilter,
           take: l,
           skip: (p - 1) * l,
           include: {
             author: {
-              select: { username: true, email: true },
+              select: { username: true },
             },
             series: {
               select: { id: true, title: true, thumbnailUrl: true, categoryId: true },
@@ -488,7 +491,7 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
       ]);
 
       return {
-        videos,
+        videos: rawVideos.map((v) => sanitizeVideoForCaller(v, isStaff)),
         pagination: {
           total,
           page: p,
@@ -498,7 +501,7 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
     };
 
     const payload =
-      enforcePublished && role !== "admin"
+      enforcePublished && !isStaff
         ? await withVideoReadCache(
             `list:p${p}:l${l}:s${String(search)}:c${String(categoryId || "")}:t${String(contentType || "")}:sr${String(seriesId || "")}:f${String(featured || "")}:o${String(sort || "")}`,
             20,
@@ -515,14 +518,15 @@ export const getVideos = async (req: Request, res: Response): Promise<any> => {
 export const getVideoById = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
-    const enforcePublished = !req.user || req.query.publishedOnly === "true";
+    const isStaff = isStaffCaller(req);
+    const enforcePublished = !isStaff || req.query.publishedOnly === "true";
 
-    const fetchDetail = () => {
+    const fetchDetail = async () => {
       const liveWhere = buildLiveVisibilityWhere();
-      return prisma.video.findUnique({
+      const found = await prisma.video.findUnique({
         where: { id },
         include: {
-          author: { select: { username: true, email: true } },
+          author: { select: { username: true } },
           series: {
             include: {
               episodes: {
@@ -537,11 +541,13 @@ export const getVideoById = async (req: Request, res: Response): Promise<any> =>
           },
         },
       });
+      return found ? sanitizeVideoForCaller(found, isStaff) : null;
     };
 
-    const video = enforcePublished
-      ? await withVideoReadCache(`detail:${id}`, 20, fetchDetail)
-      : await fetchDetail();
+    const video =
+      enforcePublished && !isStaff
+        ? await withVideoReadCache(`detail:${id}`, 20, fetchDetail)
+        : await fetchDetail();
 
     if (!video) {
       return res.status(404).json({ error: "Video not found" });
@@ -725,18 +731,51 @@ const redisSub = new Redis({
   host: process.env.REDIS_HOST || "localhost",
   port: parseInt(process.env.REDIS_PORT || "6379", 10),
 });
+redisSub.on("error", (err: Error) => {
+  console.warn("⚠️ Video Service SSE Redis sub warning:", err.message);
+});
+let redisSubInitialized = false;
 
 /**
  * Real-Time Transcoding Progress Stream (Server-Sent Events)
  */
-export const streamTranscodeProgress = (req: Request, res: Response): void => {
-  const { videoId } = req.params;
+export const streamTranscodeProgress = async (req: Request, res: Response): Promise<void> => {
+  const videoId = String(req.params.videoId || "");
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
 
   res.write(`data: ${JSON.stringify({ videoId, status: "CONNECTED", percent: 0 })}\n\n`);
+
+  // Check current DB state immediately in case transcoding already finished or failed before SSE opened
+  try {
+    const existing = await prisma.video.findUnique({
+      where: { id: videoId },
+      select: { status: true, maxResolution: true },
+    });
+    if (existing?.status === "READY") {
+      res.write(`data: ${JSON.stringify({ videoId, status: "COMPLETED", percent: 100, resolution: existing.maxResolution || "1080p" })}\n\n`);
+      res.end();
+      return;
+    }
+    if (existing?.status === "FAILED") {
+      res.write(`data: ${JSON.stringify({ videoId, status: "FAILED", percent: 0 })}\n\n`);
+      res.end();
+      return;
+    }
+
+    if (videoRedis.status === "ready") {
+      const cached = await videoRedis.get(`transcode:progress:${videoId}`);
+      if (cached) {
+        res.write(`data: ${cached}\n\n`);
+      }
+    }
+  } catch {}
+
+  const keepAlive = setInterval(() => {
+    res.write(": keepalive\n\n");
+  }, 15000);
 
   const onMessage = (channel: string, message: string) => {
     if (channel === "transcode-progress") {
@@ -745,6 +784,8 @@ export const streamTranscodeProgress = (req: Request, res: Response): void => {
         if (data.videoId === videoId) {
           res.write(`data: ${message}\n\n`);
           if (data.status === "COMPLETED" || data.status === "FAILED") {
+            clearInterval(keepAlive);
+            redisSub.removeListener("message", onMessage);
             res.end();
           }
         }
@@ -752,31 +793,109 @@ export const streamTranscodeProgress = (req: Request, res: Response): void => {
     }
   };
 
-  redisSub.subscribe("transcode-progress");
+  if (!redisSubInitialized) {
+    redisSubInitialized = true;
+    redisSub.subscribe("transcode-progress").catch(() => {
+      redisSubInitialized = false;
+    });
+  }
   redisSub.on("message", onMessage);
 
   req.on("close", () => {
+    clearInterval(keepAlive);
     redisSub.removeListener("message", onMessage);
   });
 };
 
+const KIDS_ALLOWED_RATINGS = new Set(["U", "U/A 7+", "U/A 13+"]);
+
+const isCallerKidsRestricted = async (req: Request): Promise<boolean> => {
+  const userId = req.user?.id;
+  if (!userId) return true;
+
+  const requestedProfileId = String(
+    req.headers["x-profile-id"] || req.query.profileId || ""
+  ).trim();
+
+  let profiles: Array<{ _id?: string; id?: string; isKids?: boolean }> = [];
+
+  try {
+    if (videoRedis.status === "ready") {
+      const cached = await videoRedis.get(`user:me:${userId}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed?.profiles)) {
+          profiles = parsed.profiles;
+        }
+      }
+    }
+  } catch {}
+
+  if (profiles.length === 0) {
+    try {
+      const authHeader = req.headers.authorization;
+      const cookieHeader = req.headers.cookie;
+      const meRes = await fetch(`${env.USER_AUTH_SERVICE_URL}/me`, {
+        headers: {
+          ...(authHeader ? { Authorization: authHeader } : {}),
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (meRes.ok) {
+        const data: any = await meRes.json();
+        if (Array.isArray(data?.profiles)) {
+          profiles = data.profiles;
+        }
+      }
+    } catch {}
+  }
+
+  if (profiles.length === 0) return false;
+
+  if (requestedProfileId) {
+    const matched = profiles.find(
+      (p) => String(p._id || p.id || "") === requestedProfileId
+    );
+    if (matched) return Boolean(matched.isKids);
+  }
+
+  return profiles.every((p) => Boolean(p.isKids));
+};
+
 /**
- * AES-128 DRM Decryption Key Retrieval for HLS Player
+ * AES-128 HLS Encryption Key Retrieval for Authenticated HLS Playback
  */
 export const getHlsDecryptionKey = async (req: Request, res: Response): Promise<any> => {
   try {
+    if (!req.user) {
+      return res.status(401).send("Authentication required");
+    }
+
+    const keySecret = env.HLS_DRM_SECRET;
     const videoId = req.params.videoId as string;
     const video = await prisma.video.findUnique({ where: { id: videoId } });
     if (!video) return res.status(404).send("Video not found");
 
-    const drmSecret = process.env.HLS_DRM_SECRET || "velorix_drm_master_secret_key";
-    const keyBuffer = crypto.createHmac("sha256", drmSecret).update(videoId).digest().subarray(0, 16);
+    const isStaff = req.user.role === "admin" || req.user.role === "superadmin";
+    if (!isStaff) {
+      if (video.adminDeletedAt || video.status !== "READY" || !isRecordLive(video)) {
+        return res.status(403).send("Video is not currently published for streaming");
+      }
+
+      const kidsRestricted = await isCallerKidsRestricted(req);
+      if (kidsRestricted && !KIDS_ALLOWED_RATINGS.has(video.maturityRating || "U/A 13+")) {
+        return res.status(403).send("Content restricted under Kids Safe Mode");
+      }
+    }
+
+    const keyBuffer = crypto.createHmac("sha256", keySecret).update(videoId).digest().subarray(0, 16);
 
     res.setHeader("Content-Type", "application/octet-stream");
     res.setHeader("Cache-Control", "no-store, private");
     res.send(keyBuffer);
   } catch (err: any) {
-    console.error("DRM Key Retrieval Error:", err.message);
+    console.error("AES-128 HLS Key Retrieval Error:", err.message);
     res.status(500).send("Error fetching decryption key");
   }
 };

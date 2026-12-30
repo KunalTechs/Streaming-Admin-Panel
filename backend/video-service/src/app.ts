@@ -10,7 +10,7 @@ const app = express();
 client.collectDefaultMetrics({ register: client.register });
 
 app.use(express.json());
-app.use(cors());
+app.use(cors({ origin: true, credentials: true }));
 app.use(cookieParser());
 
 app.get("/metrics", async (req: Request, res: Response) => {

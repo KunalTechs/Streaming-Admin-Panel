@@ -224,17 +224,15 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       setError(null);
       setUploadPercent(5);
 
-      // 1. Upload Video Direct to MinIO S3 via Presigned URL
-      const { uploadUrl, fileKey } = await uploadService.getPresignedUrl(
-        videoFile.name,
-        videoFile.type,
+      // 1. Upload Video Direct to MinIO S3 (single PUT <=25MB, 10MB multipart >25MB)
+      const { fileKey } = await uploadService.uploadVideoDirect(
+        videoFile,
+        (percent) => {
+          setUploadPercent(15 + Math.round(percent * 0.7));
+        },
         'raw-videos'
       );
-      setUploadPercent(15);
-
-      await uploadService.uploadFileDirectToUrl(uploadUrl, videoFile, (percent) => {
-        setUploadPercent(15 + Math.round(percent * 0.7));
-      });
+      setUploadPercent(85);
 
       // 2. Upload Portrait Thumbnail & Widescreen Backdrop (Optional)
       let thumbnailKey = '';

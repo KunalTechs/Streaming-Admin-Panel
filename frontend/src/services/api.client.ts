@@ -1,7 +1,9 @@
 import axios from 'axios';
 
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/+$/, '');
+
 export const apiClient = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -79,7 +81,7 @@ apiClient.interceptors.response.use(
 
       try {
         const refreshRes = await axios.post(
-          '/api/auth/refresh-token',
+          `${API_BASE_URL}/auth/refresh-token`,
           {},
           { withCredentials: true }
         );
@@ -133,7 +135,7 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const refreshRes = await axios.post('/api/user-auth/refresh', { refreshToken }, { withCredentials: true });
+        const refreshRes = await axios.post(`${API_BASE_URL}/user-auth/refresh`, { refreshToken }, { withCredentials: true });
         const newAccessToken = refreshRes.data.token;
         const newRefreshToken = refreshRes.data.refreshToken;
 

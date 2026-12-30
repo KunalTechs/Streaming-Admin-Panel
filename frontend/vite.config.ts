@@ -1,4 +1,4 @@
-import { defineConfig, Plugin } from 'vite';
+import { defineConfig, loadEnv, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
@@ -30,6 +30,8 @@ function adminHtmlEntryPlugin(isAdmin: boolean): Plugin {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const isAdmin = mode === 'admin';
+  const env = loadEnv(mode, process.cwd(), '');
+  const proxyTarget = env.VITE_API_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || 'http://localhost:4000';
 
   return {
     plugins: [react(), adminHtmlEntryPlugin(isAdmin)],
@@ -43,11 +45,11 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         '/api': {
-          target: 'http://localhost:4000',
+          target: proxyTarget,
           changeOrigin: true,
         },
         '/health': {
-          target: 'http://localhost:4000',
+          target: proxyTarget,
           changeOrigin: true,
         },
       },

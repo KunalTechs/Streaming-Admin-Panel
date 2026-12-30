@@ -5,6 +5,7 @@ import { exec } from "child_process";
 import util from "util";
 import crypto from "crypto";
 import { redisClient } from "../config/redis.js";
+import { env } from "../config/env.js";
 
 const execPromise = util.promisify(exec);
 
@@ -355,10 +356,10 @@ export const transcodeHLS = async (
   );
 
   let encryptionKeyInfoPath: string | null = null;
-  if (process.env.ENABLE_HLS_ENCRYPTION !== "false") {
+  if (env.ENABLE_HLS_ENCRYPTION) {
     try {
-      const drmInfo = await createEncryptionKeyInfo(videoId, outputDir);
-      encryptionKeyInfoPath = drmInfo.keyInfoPath;
+      const encInfo = await createEncryptionKeyInfo(videoId, outputDir);
+      encryptionKeyInfoPath = encInfo.keyInfoPath;
     } catch {
       encryptionKeyInfoPath = null;
     }
@@ -413,9 +414,11 @@ export const transcodeHLS = async (
       .on("start", (cmd: string) => console.log("FFmpeg started:", cmd))
       .on("progress", (progress: { percent?: number }) => {
         if (progress.percent) {
-          const pct = Math.round(progress.percent);
+          const pct = Math.min(97, Math.max(1, Math.round(progress.percent)));
           console.log(` processing ${videoId}: ${pct}% done`);
-          redisClient.publish("transcode-progress", JSON.stringify({ videoId, percent: pct }));
+          const payload = JSON.stringify({ videoId, percent: pct, status: "TRANSCODING" });
+          redisClient.set(`transcode:progress:${videoId}`, payload, "EX", 3600).catch(() => {});
+          redisClient.publish("transcode-progress", payload);
         }
       })
       .on("end", async () => {
@@ -427,7 +430,9 @@ export const transcodeHLS = async (
           await fs.remove(path.join(outputDir, "enc.keyinfo")).catch(() => {});
           await createMasterPlaylist(outputDir, audioTracks, subtitleTracks);
           await generateScrubbingSprites(inputPath, outputDir, videoTechSpecs.durationSeconds);
-          redisClient.publish("transcode-progress", JSON.stringify({ videoId, percent: 100, status: "COMPLETED" }));
+          const uploadingPayload = JSON.stringify({ videoId, percent: 98, status: "UPLOADING" });
+          redisClient.set(`transcode:progress:${videoId}`, uploadingPayload, "EX", 3600).catch(() => {});
+          redisClient.publish("transcode-progress", uploadingPayload);
           resolve({
             audioTracks,
             subtitleTracks,
@@ -443,10 +448,9 @@ export const transcodeHLS = async (
       })
       .on("error", (err: Error) => {
         activeJobs.delete(videoId);
-        redisClient.publish(
-          "transcode-progress",
-          JSON.stringify({ videoId, percent: 0, status: "FAILED", error: err.message })
-        );
+        const failPayload = JSON.stringify({ videoId, percent: 0, status: "FAILED", error: err.message });
+        redisClient.set(`transcode:progress:${videoId}`, failPayload, "EX", 3600).catch(() => {});
+        redisClient.publish("transcode-progress", failPayload);
         reject(err);
       })
       .run();
@@ -569,9 +573,8 @@ const generateScrubbingSprites = async (
   }
 };
 
-export const deriveHlsDrmKey = (videoId: string): Buffer => {
-  const drmSecret = process.env.HLS_DRM_SECRET || "velorix_drm_master_secret_key";
-  return crypto.createHmac("sha256", drmSecret).update(videoId).digest().subarray(0, 16);
+export const deriveHlsEncryptionKey = (videoId: string): Buffer => {
+  return crypto.createHmac("sha256", env.HLS_DRM_SECRET).update(videoId).digest().subarray(0, 16);
 };
 
 export const createEncryptionKeyInfo = async (
@@ -581,18 +584,18 @@ export const createEncryptionKeyInfo = async (
   try {
     const keyPath = path.join(outputDir, "enc.key");
     const keyInfoPath = path.join(outputDir, "enc.keyinfo");
-    const keyBytes = deriveHlsDrmKey(videoId);
+    const keyBytes = deriveHlsEncryptionKey(videoId);
     await fs.writeFile(keyPath, keyBytes);
 
-    const keyUri = `${process.env.API_GATEWAY_URL || "http://localhost:4000"}/api/videos/hls-key/${videoId}`;
+    const keyUri = `${env.API_GATEWAY_URL}/api/videos/hls-key/${videoId}`;
     const keyInfoContent = `${keyUri}\n${keyPath}`;
     await fs.writeFile(keyInfoPath, keyInfoContent);
 
-    console.log(`🔐 AES-128 DRM Key Info created for video ${videoId}`);
+    console.log(`🔐 AES-128 HLS Encryption Key Info created for video ${videoId}`);
     return { keyInfoPath, keyBytes };
   } catch (err) {
     const error = err as Error;
-    console.error("DRM Key Generation Error:", error.message);
+    console.error("AES-128 HLS Key Generation Error:", error.message);
     throw error;
   }
 };

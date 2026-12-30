@@ -1,6 +1,6 @@
-import { consumer } from "../config/kafka.js";
+import { consumer, ensureVideoTopics } from "../config/kafka.js";
 import prisma from "../config/prisma.js";
-import { invalidateVideoCache } from "../config/redis.js";
+import { invalidateVideoCache, videoRedis } from "../config/redis.js";
 
 export interface AdminDeletionPayload {
     deletedAdminId: string;
@@ -38,14 +38,16 @@ const handleAdminDeletion = async (data: AdminDeletionPayload): Promise<void> =>
 };
 
 export const initVideoServiceConsumers = async (): Promise<void> => {
+  const topics = [
+    "admin-events",
+    "category-events",
+    "video-events",
+  ];
+  await ensureVideoTopics(topics);
   await consumer.connect();
 
   await consumer.subscribe({
-    topics: [
-      "admin-events",
-      "category-events",
-      "video-events",
-    ],
+    topics,
     fromBeginning: false,
   });
 
@@ -153,6 +155,16 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
               },
             });
             await invalidateVideoCache();
+            if (videoRedis.status === "ready") {
+              const doneMsg = JSON.stringify({
+                videoId,
+                percent: 100,
+                status: "COMPLETED",
+                resolution: maxResolution || "1080p",
+              });
+              await videoRedis.set(`transcode:progress:${videoId}`, doneMsg, "EX", 3600).catch(() => {});
+              await videoRedis.publish("transcode-progress", doneMsg).catch(() => {});
+            }
             console.log(`✅ Video ${videoId} is now LIVE.`);
 
           } else if (eventName === "TRANSCODING_FAILED") {
@@ -167,6 +179,16 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
                   description: `Error: ${reason}`,
                 },
               });
+              if (videoRedis.status === "ready") {
+                const failMsg = JSON.stringify({
+                  videoId,
+                  percent: 0,
+                  status: "FAILED",
+                  error: reason,
+                });
+                await videoRedis.set(`transcode:progress:${videoId}`, failMsg, "EX", 3600).catch(() => {});
+                await videoRedis.publish("transcode-progress", failMsg).catch(() => {});
+              }
               console.log(`❌ Updated status to FAILED for video ${videoId}`);
             } catch (dbError) {
               const err = dbError as Error;

@@ -1,4 +1,5 @@
 import "./config/tracing.js";
+import "./config/env.js";
 import dotenv from "dotenv";
 import http from "http";
 import client from "prom-client";

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { env } from "../config/env.js";
 import { checkUserSessionGuard } from "../config/redis.js";
 
 export interface ConsumerUserPayload {
@@ -18,10 +19,10 @@ declare global {
 }
 
 export const verifyUserToken = async (req: Request, res: Response, next: NextFunction): Promise<Response | void> => {
-  const token =
-    req.cookies?.user_jwt ||
-    req.cookies?.token ||
-    req.headers.authorization?.split(" ")[1];
+  const bearer = req.headers.authorization?.startsWith("Bearer ")
+    ? req.headers.authorization.split(" ")[1]
+    : undefined;
+  const token = bearer || req.cookies?.user_jwt;
 
   if (!token) {
     return res.status(401).json({ error: "Access Denied. Consumer authentication required." });
@@ -30,7 +31,7 @@ export const verifyUserToken = async (req: Request, res: Response, next: NextFun
   try {
     const verified = jwt.verify(
       token,
-      process.env.USER_JWT_SECRET || process.env.JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated"
+      env.USER_JWT_SECRET
     ) as ConsumerUserPayload;
 
     const guard = await checkUserSessionGuard(String(verified.id), verified.iat);
@@ -41,6 +42,6 @@ export const verifyUserToken = async (req: Request, res: Response, next: NextFun
     req.consumerUser = verified;
     next();
   } catch (error) {
-    return res.status(403).json({ error: "Invalid or expired consumer session." });
+    return res.status(401).json({ error: "Invalid or expired consumer session." });
   }
 };

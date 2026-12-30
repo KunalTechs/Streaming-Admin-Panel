@@ -1,15 +1,14 @@
 import { S3Client } from "@aws-sdk/client-s3";
-import "dotenv/config";
+import { env } from "./env.js";
 
 export const s3Client = new S3Client({
-    region: process.env.AWS_REGION || "us-east-1",
+    region: env.AWS_REGION,
     credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY || "minioadmin",
-        secretAccessKey: process.env.AWS_SECRET_KEY || "minioadmin",
+        accessKeyId: env.AWS_ACCESS_KEY,
+        secretAccessKey: env.AWS_SECRET_KEY,
     },
-    endpoint: process.env.AWS_ENDPOINT || "http://localhost:9000",
-    forcePathStyle: true,
+    endpoint: env.AWS_ENDPOINT,
+    forcePathStyle: env.AWS_FORCE_PATH_STYLE,
 });
 
-export const BUCKET_NAME: string = process.env.AWS_S3_BUCKET || process.env.BUCKET_NAME || "videos";
-
+export const BUCKET_NAME: string = env.AWS_S3_BUCKET;

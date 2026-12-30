@@ -7,6 +7,7 @@ import {
   normalizePublishStatus,
   parseOptionalDate,
 } from "../utils/publishFilter.js";
+import { omitFilename } from "../utils/sanitizeVideo.js";
 
 const buildHeroOrderRank = (heroOrder?: number | null) =>
   typeof heroOrder === "number" ? heroOrder : 999999;
@@ -24,7 +25,6 @@ const formatSeriesAsSlide = (s: any) => {
     kind: "SERIES" as const,
     title: s.title,
     description: s.description || leadEp.description,
-    filename: leadEp.filename,
     url: leadEp.hlsUrl || leadEp.url,
     hlsUrl: leadEp.hlsUrl,
     thumbnailUrl: s.thumbnailUrl || leadEp.thumbnailUrl,
@@ -93,7 +93,7 @@ export const getHomeMerchandising = async (_req: Request, res: Response): Promis
       ]);
 
       const mergedHero = [
-        ...featuredVideos.map((v) => ({ ...v, kind: "VIDEO" as const, targetId: v.id })),
+        ...featuredVideos.map((v) => ({ ...omitFilename(v), kind: "VIDEO" as const, targetId: v.id })),
         ...featuredSeries.map(formatSeriesAsSlide).filter((x): x is NonNullable<typeof x> => x !== null),
       ].sort((a, b) => {
         const diff = buildHeroOrderRank(a.heroOrder) - buildHeroOrderRank(b.heroOrder);
@@ -127,7 +127,7 @@ export const getHomeMerchandising = async (_req: Request, res: Response): Promis
           : Promise.resolve([]),
       ]);
 
-      const videoMap = new Map(resolvedVideos.map((v) => [v.id, v]));
+      const videoMap = new Map(resolvedVideos.map((v) => [v.id, omitFilename(v)]));
       const seriesMap = new Map(
         resolvedSeries
           .map((s) => [s.id, formatSeriesAsSlide(s)] as const)

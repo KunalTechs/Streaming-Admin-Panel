@@ -1,4 +1,5 @@
 import "./config/tracing.js";
+import "./config/env.js";
 import "dotenv/config";
 import app from "./app.js";
 import prisma from "./config/prisma.js";
@@ -8,6 +9,19 @@ import { connectVideoProducer } from "./events/videoservice.producer.js";
 import { startViewBufferFlusher } from "./config/redis.js";
 
 const PORT = process.env.PORT || 4002;
+
+const startConsumerWithRetry = async (attempt = 1): Promise<void> => {
+  try {
+    await initVideoServiceConsumers();
+    console.log("kafka consumer is running");
+  } catch (kafkaErr: any) {
+    const delayMs = Math.min(30000, attempt * 5000);
+    console.warn(`⚠️ Video Service Kafka consumer warning (attempt ${attempt}, retrying in ${delayMs / 1000}s):`, kafkaErr.message);
+    setTimeout(() => {
+      startConsumerWithRetry(attempt + 1);
+    }, delayMs);
+  }
+};
 
 const startServer = async () => {
   try {
@@ -23,13 +37,8 @@ const startServer = async () => {
     // Start Redis write-behind view counter flusher
     startViewBufferFlusher(15000);
 
-    // Start Kafka Consumer
-    try {
-      await initVideoServiceConsumers();
-      console.log("kafka consumer is running");
-    } catch (kafkaErr: any) {
-      console.warn("⚠️ Video Service Kafka consumer warning:", kafkaErr.message);
-    }
+    // Start Kafka Consumer with automatic retry on transient topic/broker startup errors
+    startConsumerWithRetry();
 
     app.listen(PORT, () => {
       console.log(`Server running on address http://localhost:${PORT}`);

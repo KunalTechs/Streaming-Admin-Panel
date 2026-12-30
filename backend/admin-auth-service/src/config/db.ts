@@ -1,32 +1,37 @@
 import mongoose from "mongoose";
 import Admin from "../models/Admin.js";
+import { env } from "./env.js";
 
 const seedDefaultAdmins = async (): Promise<void> => {
     try {
-        const defaultAdmins = [
-            {
-                name: "Super Admin",
-                email: "admin@streampulse.io",
-                password: "admin1234",
-                role: "superadmin"
-            },
-            {
-                name: "System Admin",
-                email: process.env.INITIAL_ADMIN_EMAIL || "admin@streaming.com",
-                password: process.env.INITIAL_ADMIN_PASSWORD || "MySecretPassword123",
-                role: "superadmin"
-            }
-        ];
+        const email = env.SEED_ADMIN_EMAIL;
+        const password = env.SEED_ADMIN_PASSWORD;
 
-        for (const adminData of defaultAdmins) {
-            const existing = await Admin.findOne({ email: adminData.email });
-            if (!existing) {
-                await Admin.create(adminData);
-                console.log(`👑 Seeded Default Superadmin: ${adminData.email}`);
+        if (!email || !password) {
+            const count = await Admin.countDocuments();
+            if (count === 0) {
+                console.log("ℹ️ No admins seeded (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD not set). Bootstrap first superadmin via POST /api/auth/register.");
             }
+            return;
+        }
+
+        if (password.length < 12) {
+            throw new Error("SEED_ADMIN_PASSWORD must be at least 12 characters long when seeding an initial admin.");
+        }
+
+        const existing = await Admin.findOne({ email });
+        if (!existing) {
+            await Admin.create({
+                name: "Super Admin",
+                email,
+                password,
+                role: "superadmin",
+            });
+            console.log(`👑 Seeded initial superadmin from env: ${email}`);
         }
     } catch (err: any) {
-        console.warn("⚠️ Admin Auto-Seeder warning:", err.message);
+        console.error("❌ Admin Seeder Error:", err.message);
+        throw err;
     }
 };
 
@@ -40,13 +45,7 @@ const connectDB = async (): Promise<void> => {
     });
 
     try {
-        const mongodbURI = process.env.MONGODB_URI;
-
-        if (!mongodbURI) {
-            throw new Error("MONGODB_URI environment variable not set");
-        }
-
-        await mongoose.connect(mongodbURI);
+        await mongoose.connect(env.MONGODB_URI);
         await seedDefaultAdmins();
     } catch (error) {
         const err = error as Error;

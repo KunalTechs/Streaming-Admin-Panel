@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, CheckCircle2, AlertTriangle, Cpu } from 'lucide-react';
 import { TranscodeProgressMessage } from '../../types/video.types';
+import { API_BASE_URL } from '../../services/api.client';
 
 interface TranscodeProgressProps {
   videoId: string;
@@ -16,7 +17,7 @@ export const TranscodeProgress: React.FC<TranscodeProgressProps> = ({ videoId, o
     if (!videoId) return;
 
     // Connect to Server-Sent Events stream
-    const eventSource = new EventSource(`/api/videos/transcode-progress/${videoId}`);
+    const eventSource = new EventSource(`${API_BASE_URL}/videos/transcode-progress/${videoId}`);
 
     eventSource.onmessage = (event) => {
       try {

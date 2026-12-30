@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
+import { env } from "../config/env.js";
 import User from "../models/User.js";
 import Profile from "../models/Profile.js";
 import UserRefreshToken from "../models/UserRefreshToken.js";
@@ -13,7 +14,7 @@ import {
 } from "../config/redis.js";
 
 const getSecret = (): string => {
-  return process.env.USER_JWT_SECRET || process.env.JWT_SECRET || "user_jwt_secret_key_84920482_consumer_isolated";
+  return env.USER_JWT_SECRET;
 };
 
 const serializeProfile = (p: any) => ({
@@ -450,7 +451,7 @@ const verifyAdminJwt = (req: Request, res: Response): boolean => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "jwt_secret") as any;
+    const decoded = jwt.verify(token, env.JWT_SECRET) as any;
     if (!decoded || (decoded.role !== "admin" && decoded.role !== "superadmin")) {
       res.status(403).json({ success: false, error: "Admin or Superadmin role required" });
       return false;

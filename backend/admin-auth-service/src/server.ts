@@ -1,4 +1,5 @@
 import "./config/tracing.js";
+import "./config/env.js";
 import "dotenv/config";
 import dns from "node:dns";
 

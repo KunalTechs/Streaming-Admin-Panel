@@ -3,6 +3,7 @@ import Admin, { IAdmin } from "../models/Admin.js";
 import AuditLog from "../models/AuditLog.js";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
+import { env } from "../config/env.js";
 import RefreshToken from "../models/Refreshtokens.js";
 import { emitEvent } from "../events/producer.js";
 import {
@@ -13,7 +14,7 @@ import {
 } from "../config/redis.js";
 
 const generateToken = (userId: string | unknown): string => {
-  return jwt.sign({ id: userId }, process.env.JWT_SECRET || "jwt_secret", { expiresIn: "1h" });
+  return jwt.sign({ id: userId }, env.JWT_SECRET, { expiresIn: "1h" });
 };
 
 export const register = async (req: Request, res: Response): Promise<Response | void> => {
@@ -223,7 +224,7 @@ export const login = async (req: Request, res: Response): Promise<Response | voi
         id: admin._id,
         role: admin.role,
       },
-      process.env.JWT_SECRET || "jwt_secret",
+      env.JWT_SECRET,
       { expiresIn: "1h" }
     );
 
@@ -292,7 +293,7 @@ export const handleRefreshToken = async (req: Request, res: Response): Promise<R
 
     const newAccessToken = jwt.sign(
       { id: admin._id, role: admin.role },
-      process.env.JWT_SECRET || "jwt_secret",
+      env.JWT_SECRET,
       { expiresIn: "1h" }
     );
 

@@ -1,4 +1,4 @@
-import { consumer } from "../config/kafka.js";
+import { consumer, ensureEngagementTopics } from "../config/kafka.js";
 import { dbPool } from "../config/db.js";
 
 export interface HeartbeatPayload {
@@ -10,14 +10,18 @@ export interface HeartbeatPayload {
 
 const heartbeatBuffer = new Map<string, HeartbeatPayload>();
 let isFlushing = false;
+let flushTimer: NodeJS.Timeout | null = null;
 
 export const startBatchWriterWorker = async (): Promise<void> => {
+    await ensureEngagementTopics(["playback-heartbeats"]);
     await consumer.connect();
     await consumer.subscribe({ topic: "playback-heartbeats", fromBeginning: false });
 
     console.log("📥 Engagement Batch Writer Worker subscribed to playback-heartbeats...");
 
-    setInterval(flushBufferToDB, 15000);
+    if (!flushTimer) {
+        flushTimer = setInterval(flushBufferToDB, 15000);
+    }
 
     await consumer.run({
         eachMessage: async ({ message }) => {

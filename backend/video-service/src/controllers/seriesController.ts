@@ -7,6 +7,7 @@ import {
   normalizePublishStatus,
   parseOptionalDate,
 } from "../utils/publishFilter.js";
+import { isStaffCaller, sanitizeSeriesForCaller } from "../utils/sanitizeVideo.js";
 
 const normalizeTags = (tags: unknown): string[] => {
   if (Array.isArray(tags)) {
@@ -48,7 +49,8 @@ const normalizeMaturityRating = (value: unknown): string => {
 export const getSeriesList = async (req: Request, res: Response): Promise<any> => {
   try {
     const { categoryId, search = "", publishedOnly } = req.query;
-    const enforcePublished = !req.user || publishedOnly === "true";
+    const isStaff = isStaffCaller(req);
+    const enforcePublished = !isStaff || publishedOnly === "true";
     const fetchList = async () => {
       const liveWhere = buildLiveVisibilityWhere();
       const whereFilter: any = {
@@ -57,10 +59,10 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
         ...(enforcePublished ? liveWhere : {}),
       };
 
-      return prisma.series.findMany({
+      const rawSeries = await prisma.series.findMany({
         where: whereFilter,
         include: {
-          author: { select: { username: true, email: true } },
+          author: { select: { username: true } },
           episodes: {
             ...(enforcePublished ? { where: liveWhere } : {}),
             orderBy: [
@@ -72,7 +74,7 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
               id: true,
               title: true,
               description: true,
-              filename: true,
+              ...(isStaff ? { filename: true } : {}),
               url: true,
               hlsUrl: true,
               thumbnailUrl: true,
@@ -98,15 +100,18 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
         },
         orderBy: { createdAt: "desc" },
       });
+
+      return rawSeries.map((s) => sanitizeSeriesForCaller(s, isStaff));
     };
 
-    const series = enforcePublished
-      ? await withVideoReadCache(
-          `series:list:c${String(categoryId || "")}:s${String(search || "")}`,
-          20,
-          fetchList
-        )
-      : await fetchList();
+    const series =
+      enforcePublished && !isStaff
+        ? await withVideoReadCache(
+            `series:list:c${String(categoryId || "")}:s${String(search || "")}`,
+            20,
+            fetchList
+          )
+        : await fetchList();
 
     res.json({ series });
   } catch (error) {
@@ -121,13 +126,14 @@ export const getSeriesList = async (req: Request, res: Response): Promise<any> =
 export const getSeriesById = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
-    const enforcePublished = !req.user || req.query.publishedOnly === "true";
+    const isStaff = isStaffCaller(req);
+    const enforcePublished = !isStaff || req.query.publishedOnly === "true";
     const liveWhere = buildLiveVisibilityWhere();
 
-    const series = await prisma.series.findUnique({
+    const rawSeries = await prisma.series.findUnique({
       where: { id },
       include: {
-        author: { select: { username: true, email: true } },
+        author: { select: { username: true } },
         episodes: {
           ...(enforcePublished ? { where: liveWhere } : {}),
           orderBy: [
@@ -138,6 +144,8 @@ export const getSeriesById = async (req: Request, res: Response): Promise<any> =
         },
       },
     });
+
+    const series = rawSeries ? sanitizeSeriesForCaller(rawSeries, isStaff) : null;
 
     if (!series) {
       return res.status(404).json({ error: "Series not found" });
@@ -216,7 +224,7 @@ export const createSeries = async (req: Request, res: Response): Promise<any> =>
         },
       },
       include: {
-        author: { select: { username: true, email: true } },
+        author: { select: { username: true } },
         episodes: true,
       },
     });
@@ -289,7 +297,7 @@ export const updateSeries = async (req: Request, res: Response): Promise<any> =>
           : {}),
       },
       include: {
-        author: { select: { username: true, email: true } },
+        author: { select: { username: true } },
         episodes: {
           orderBy: [
             { seasonNumber: "asc" },

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { UserPayload } from "../types/express.js";
+import { env } from "../config/env.js";
 
 export const verifyToken = (req: Request, res: Response, next: NextFunction): any => {
     // get token from cookie or authorization header
@@ -12,7 +13,7 @@ export const verifyToken = (req: Request, res: Response, next: NextFunction): an
 
 
     try {
-        const verified = jwt.verify(token, process.env.JWT_SECRET || "default_secret") as UserPayload;
+        const verified = jwt.verify(token, env.JWT_SECRET) as UserPayload;
         req.user = verified;
         next();
     } catch (error) {

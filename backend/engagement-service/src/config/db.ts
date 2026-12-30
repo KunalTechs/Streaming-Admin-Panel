@@ -1,17 +1,18 @@
 import mysql from "mysql2/promise";
-import dotenv from "dotenv";
-dotenv.config();
+import { env } from "./env.js";
 
-export const dbPool = mysql.createPool({
-    host: process.env.MYSQL_HOST || "localhost",
-    port: parseInt(process.env.MYSQL_PORT || "3307", 10),
-    user: process.env.MYSQL_USER || "root",
-    password: process.env.MYSQL_PASSWORD || "rootpassword",
-    database: process.env.MYSQL_DATABASE || "video_db",
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0,
-});
+export const dbPool = env.DATABASE_URL
+    ? mysql.createPool(env.DATABASE_URL)
+    : mysql.createPool({
+          host: env.MYSQL_HOST,
+          port: env.MYSQL_PORT,
+          user: env.MYSQL_USER,
+          password: env.MYSQL_PASSWORD,
+          database: env.MYSQL_DATABASE,
+          waitForConnections: true,
+          connectionLimit: 10,
+          queueLimit: 0,
+      });
 
 export const initDB = async (): Promise<void> => {
     try {
