@@ -15,21 +15,39 @@ export const connectVideoProducer = async (): Promise<void> => {
     }
 };
 
-export const emitVideoEvent = async (event: string, data: Record<string, unknown>): Promise<void> => {
+export interface EmitVideoEventOptions {
+    eventId?: string;
+    key?: string;
+}
+
+export const emitVideoEvent = async (
+    event: string,
+    data: Record<string, unknown>,
+    options: EmitVideoEventOptions = {}
+): Promise<void> => {
     try {
         if (!isProducerConnected) {
             await connectVideoProducer();
         }
-        const key = String(data.videoId || data.id || "default");
+        const key = options.key ?? String(data.videoId || data.id || "default");
+        const eventId = options.eventId ?? (typeof data.eventId === "string" ? data.eventId : undefined);
+        const payloadData = eventId && !data.eventId ? { ...data, eventId } : data;
+        const headers = injectKafkaTraceHeaders(eventId ? { eventId } : undefined);
+
         await producer.send({
             topic: "video-events",
             messages: [
-                { key, value: JSON.stringify({ event, data }), headers: injectKafkaTraceHeaders() }
-            ]
+                {
+                    key,
+                    value: JSON.stringify({ event, ...(eventId ? { eventId } : {}), data: payloadData }),
+                    headers,
+                },
+            ],
         });
         console.log(`📡 Video Event Published to Kafka [key: ${key}]: ${event}`);
     } catch (error) {
         console.error("❌ Kafka Producer Error in Video Service:", error);
+        throw error;
     }
 };
 

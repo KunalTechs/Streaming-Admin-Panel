@@ -163,13 +163,17 @@ enum OutboxStatus {
 }
 
 model OutboxEvent {
-  id          String       @id @default(uuid())
-  aggregateId String
-  eventType   String
-  payload     Json
-  status      OutboxStatus @default(PENDING)
-  createdAt   DateTime     @default(now())
-  processedAt DateTime?
+  id            String       @id @default(uuid())
+  aggregateId   String
+  eventType     String
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now())
+  lastError     String?      @db.Text
+  createdAt     DateTime     @default(now())
+  processedAt   DateTime?
 
   @@index([status, createdAt])
+  @@index([status, nextAttemptAt])
 }
