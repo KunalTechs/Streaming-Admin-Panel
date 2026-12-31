@@ -1,4 +1,5 @@
 # ⚡ Velorix — Distributed OTT Streaming Platform & Isolated Operations Studio
+
 ![CI](https://github.com/KunalTechs/Streaming-Admin-Panel/actions/workflows/ci.yml/badge.svg)
 
 Velorix is an enterprise-styled, event-driven video streaming platform engineered with a **Database-per-Service Microservices Architecture** and **strict portal isolation** between the **Consumer Streaming Portal (`:3001`)** and the **Internal Admin Operations Studio (`:3002`)** — matching how real OTT platforms (Netflix, JioHotstar, Prime Video) separate public playback from internal studio operations.
