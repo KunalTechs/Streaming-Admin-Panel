@@ -29,8 +29,12 @@ export const startBatchWriterWorker = async (): Promise<void> => {
                 if (!message.value) return;
                 const data: HeartbeatPayload = JSON.parse(message.value.toString());
                 const key = `${data.userId}:${data.videoId}`;
+                const incomingTs = data.timestamp ?? Date.now();
+                const existing = heartbeatBuffer.get(key);
 
-                heartbeatBuffer.set(key, data);
+                if (!existing || incomingTs >= (existing.timestamp ?? 0)) {
+                    heartbeatBuffer.set(key, { ...data, timestamp: incomingTs });
+                }
 
                 if (heartbeatBuffer.size >= 100) {
                     await flushBufferToDB();
@@ -57,16 +61,17 @@ const flushBufferToDB = async (): Promise<void> => {
         const queryParams: (string | number)[] = [];
 
         for (const r of records) {
-            valueTuples.push("(?, ?, ?)");
-            queryParams.push(r.userId, r.videoId, r.seconds);
+            valueTuples.push("(?, ?, ?, ?)");
+            queryParams.push(r.userId, r.videoId, r.seconds, r.timestamp ?? 0);
         }
 
         const sql = `
-            INSERT INTO video_progress (user_id, video_id, progress_seconds)
+            INSERT INTO video_progress (user_id, video_id, progress_seconds, last_event_ts)
             VALUES ${valueTuples.join(", ")}
             ON DUPLICATE KEY UPDATE 
-                progress_seconds = VALUES(progress_seconds),
-                updated_at = NOW();
+                progress_seconds = IF(VALUES(last_event_ts) >= last_event_ts, VALUES(progress_seconds), progress_seconds),
+                last_event_ts = GREATEST(last_event_ts, VALUES(last_event_ts)),
+                updated_at = IF(VALUES(last_event_ts) >= last_event_ts, NOW(), updated_at);
         `;
 
         await dbPool.query(sql, queryParams);

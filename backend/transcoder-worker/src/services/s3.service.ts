@@ -1,4 +1,4 @@
-import { GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand, DeleteObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { BUCKET_NAME, s3Client } from "../config/s3.config.js";
 import { env } from "../config/env.js";
@@ -6,6 +6,20 @@ import fs from "fs-extra";
 import path from "path";
 import { createWriteStream } from "fs";
 import { Readable } from "stream";
+
+export const fileExistsInS3 = async (s3Key: string): Promise<boolean> => {
+    try {
+        await s3Client.send(
+            new HeadObjectCommand({
+                Bucket: BUCKET_NAME,
+                Key: s3Key,
+            })
+        );
+        return true;
+    } catch {
+        return false;
+    }
+};
 
 export const downloadVideoFromS3 = async (localPath: string, s3Key: string): Promise<void> => {
     const command = new GetObjectCommand({

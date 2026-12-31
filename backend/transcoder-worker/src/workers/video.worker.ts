@@ -3,7 +3,9 @@ import {
   downloadVideoFromS3,
   SegmentUploadPipeline,
   deleteFileFromS3,
+  fileExistsInS3,
 } from "../services/s3.service.js";
+import { redisClient } from "../config/redis.js";
 import {
   ExternalSubtitleInput,
   LocalExternalSubtitle,
@@ -49,6 +51,28 @@ const executeVideoJob = async (
   s3Key: string,
   externalSubtitles: ExternalSubtitleInput[] = []
 ): Promise<string> => {
+  const destinationFolder = `processed/${videoId}`;
+  const masterPlaylistKey = `${destinationFolder}/master.m3u8`;
+
+  // Idempotency guard: skip if already READY in Redis or output manifest already exists in S3
+  try {
+    const progressRaw = await redisClient.get(`transcode:progress:${videoId}`);
+    if (progressRaw) {
+      const progress = JSON.parse(progressRaw);
+      if (progress?.status === "COMPLETED" || progress?.status === "READY") {
+        console.log(`⏭️ Skipping transcode for ${videoId}: already marked ${progress.status}.`);
+        return masterPlaylistKey;
+      }
+    }
+  } catch {
+    // Non-fatal: continue to S3 check
+  }
+
+  if (await fileExistsInS3(masterPlaylistKey)) {
+    console.log(`⏭️ Skipping transcode for ${videoId}: ${masterPlaylistKey} already exists in S3.`);
+    return masterPlaylistKey;
+  }
+
   console.log(`🎬 Starting Job: ${videoId}`);
 
   const jobDir = await createJobDirectory(videoId);
@@ -95,7 +119,6 @@ const executeVideoJob = async (
       }
     }
 
-    const destinationFolder = `processed/${videoId}`;
     const uploadPipeline = new SegmentUploadPipeline(outputDir, destinationFolder);
     uploadPipeline.start();
 
@@ -137,7 +160,6 @@ const executeVideoJob = async (
       }
     }
 
-    const masterPlaylistKey = `${destinationFolder}/master.m3u8`;
     const fallbackPosterKey = hasFallbackPoster ? `${destinationFolder}/poster.jpg` : null;
 
     console.log(`📢 Emitting Finish Event for ${videoId}`);

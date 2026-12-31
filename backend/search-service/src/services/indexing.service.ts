@@ -15,7 +15,26 @@ export interface VideoIndexData {
     publishAt?: Date | string | null;
     expireAt?: Date | string | null;
     createdAt?: Date | string;
+    updatedAt?: Date | string;
 }
+
+const toTimestamp = (value?: Date | string | null): number => {
+    if (!value) return 0;
+    const ts = new Date(value).getTime();
+    return Number.isFinite(ts) ? ts : 0;
+};
+
+const isStaleEvent = async (videoId: string, incomingUpdatedAt?: Date | string): Promise<boolean> => {
+    const incomingTs = toTimestamp(incomingUpdatedAt);
+    if (!incomingTs) return false;
+    try {
+        const existing = await esClient.get({ index: VIDEO_INDEX, id: videoId });
+        const existingTs = toTimestamp((existing?._source as any)?.updatedAt);
+        return existingTs > 0 && incomingTs < existingTs;
+    } catch {
+        return false;
+    }
+};
 
 export interface CategoryIndexData {
     id: string;
@@ -28,6 +47,11 @@ export const indexVideo = async (videoData: VideoIndexData): Promise<void> => {
     try {
         if (!videoData.videoId || !videoData.title) {
             console.warn(`⚠️ Skipping indexVideo for ${videoData?.videoId}: missing title`);
+            return;
+        }
+
+        if (await isStaleEvent(videoData.videoId, videoData.updatedAt)) {
+            console.log(`⏭️ Ignoring stale indexVideo event for ${videoData.videoId}`);
             return;
         }
 
@@ -60,6 +84,7 @@ export const indexVideo = async (videoData: VideoIndexData): Promise<void> => {
                 publishAt: videoData.publishAt || null,
                 expireAt: videoData.expireAt || null,
                 createdAt: videoData.createdAt || new Date(),
+                updatedAt: videoData.updatedAt || new Date(),
             }
         });
         console.log(`✅ Video ${videoData.videoId} indexed in Elasticsearch (${videoData.title}${categoryName ? ` [${categoryName}]` : ""})`);
@@ -71,6 +96,10 @@ export const indexVideo = async (videoData: VideoIndexData): Promise<void> => {
 export const updateVideoInIndex = async (videoId: string, partialDoc: Record<string, any>): Promise<void> => {
     try {
         if (!videoId) return;
+        if (await isStaleEvent(videoId, partialDoc.updatedAt)) {
+            console.log(`⏭️ Ignoring stale updateVideoInIndex event for ${videoId}`);
+            return;
+        }
         const exists = await esClient.exists({ index: VIDEO_INDEX, id: videoId });
         if (exists) {
             await esClient.update({
@@ -113,7 +142,10 @@ export const deleteVideoFromIndex = async (videoId: string): Promise<void> => {
             id: videoId,
         });
         console.log(`🗑️ Video ${videoId} removed from search index.`);
-    } catch (error) {
+    } catch (error: any) {
+        if (error?.meta?.statusCode === 404 || error?.statusCode === 404) {
+            return;
+        }
         const err = error as Error;
         console.error("❌ Failed to delete video index:", err.message);
     }

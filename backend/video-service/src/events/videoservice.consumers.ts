@@ -1,6 +1,8 @@
 import { consumer, ensureVideoTopics } from "../config/kafka.js";
 import prisma from "../config/prisma.js";
 import { invalidateVideoCache, videoRedis } from "../config/redis.js";
+import { claimEvent } from "../utils/claimEvent.js";
+import { emitVideoDLQEvent } from "./videoservice.producer.js";
 
 export interface AdminDeletionPayload {
     deletedAdminId: string;
@@ -56,12 +58,38 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
   await consumer.run({
     eachMessage: async ({ topic, message }) => {
       if (!message.value) return;
-      const payload = JSON.parse(message.value.toString());
 
+      let payload: any;
       try {
+        payload = JSON.parse(message.value.toString());
+      } catch (parseErr) {
+        const err = parseErr as Error;
+        console.error(`❌ Invalid JSON on topic ${topic}:`, err.message);
+        await emitVideoDLQEvent({
+          topic,
+          reason: "INVALID_JSON",
+          error: err.message,
+          rawMessage: message.value.toString().slice(0, 1000),
+        }).catch(() => {});
+        return;
+      }
+
+      const eventName = payload.event || payload.type;
+      const data = payload.data || payload;
+      const headerEventId =
+        message.headers?.eventId && Buffer.isBuffer(message.headers.eventId)
+          ? message.headers.eventId.toString()
+          : typeof message.headers?.eventId === "string"
+          ? message.headers.eventId
+          : undefined;
+      const eventId: string =
+        payload.eventId ||
+        data?.eventId ||
+        headerEventId ||
+        `${topic}:${eventName}:${data?.videoId || data?.id || message.offset}`;
+
+      const processMessage = async () => {
         if (topic === "admin-events") {
-          const eventName = payload.event || payload.type;
-          const data = payload.data || payload;
           if (eventName === "ADMIN_CREATED" || eventName === "ADMIN_REGISTERED") {
             await prisma.admin.upsert({
               where: { id: data.id },
@@ -81,8 +109,6 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
           }
         }
         else if (topic === "category-events") {
-          const eventName = payload.event || payload.type;
-          const data = payload.data || payload;
           if (eventName === "CATEGORY_DELETED") {
             await prisma.video.updateMany({
               where: { categoryId: data.id },
@@ -92,8 +118,6 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
           }
         }
         else if (topic === "video-events") {
-          const eventName = payload.event || payload.type;
-          const data = payload.data || payload;
           if (eventName === "TRANSCODING_FINISHED") {
             const {
               videoId,
@@ -107,10 +131,16 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
               isEncrypted,
             } = data;
 
+            if (!videoId) return;
+
             console.log(`🎬 Transcoding complete for ${videoId}. Updating URL & technical specs...`);
             const storageBase = process.env.CLOUDFRONT_URL || "http://localhost:9000/videos";
             const hlsUrl = `${storageBase}/${hlsKey}`;
             const existingVideo = await prisma.video.findUnique({ where: { id: videoId } });
+            if (!existingVideo) {
+              console.warn(`⚠️ Skipping TRANSCODING_FINISHED for deleted/missing video ${videoId}`);
+              return;
+            }
 
             const formatAutoDuration = (secs?: number): string | null => {
               if (!secs || secs <= 0) return null;
@@ -133,7 +163,7 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
                 ? Math.round(durationSeconds)
                 : undefined;
 
-            await prisma.video.update({
+            const updated = await prisma.video.updateMany({
               where: { id: videoId },
               data: {
                 url: hlsUrl,
@@ -141,7 +171,7 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
                 status: "READY",
                 isProcessed: true,
                 ...(parsedDuration ? { durationSeconds: parsedDuration } : {}),
-                ...(!existingVideo?.durationLabel && parsedDuration
+                ...(!existingVideo.durationLabel && parsedDuration
                   ? { durationLabel: formatAutoDuration(parsedDuration) }
                   : {}),
                 ...(typeof fps === "number" && fps > 0 ? { fps: Math.round(fps) } : {}),
@@ -149,11 +179,15 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
                 ...(audioLanguages ? { audioLanguages } : {}),
                 ...(subtitleLanguages ? { subtitleLanguages } : {}),
                 ...(typeof isEncrypted === "boolean" ? { isEncrypted } : {}),
-                ...(!existingVideo?.thumbnailUrl && fallbackPosterKey
+                ...(!existingVideo.thumbnailUrl && fallbackPosterKey
                   ? { thumbnailUrl: `${storageBase}/${fallbackPosterKey}` }
                   : {}),
               },
             });
+            if (updated.count === 0) {
+              console.warn(`⚠️ Video ${videoId} was deleted before TRANSCODING_FINISHED could apply.`);
+              return;
+            }
             await invalidateVideoCache();
             if (videoRedis.status === "ready") {
               const doneMsg = JSON.stringify({
@@ -169,32 +203,43 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
 
           } else if (eventName === "TRANSCODING_FAILED") {
             const { videoId, reason } = data;
+            if (!videoId) return;
             console.error(`⚠️ Video ${videoId} failed processing: ${reason}`);
 
-            try {
-              await prisma.video.update({
-                where: { id: videoId },
-                data: {
-                  status: "FAILED",
-                  description: `Error: ${reason}`,
-                },
-              });
-              if (videoRedis.status === "ready") {
-                const failMsg = JSON.stringify({
-                  videoId,
-                  percent: 0,
-                  status: "FAILED",
-                  error: reason,
-                });
-                await videoRedis.set(`transcode:progress:${videoId}`, failMsg, "EX", 3600).catch(() => {});
-                await videoRedis.publish("transcode-progress", failMsg).catch(() => {});
-              }
-              console.log(`❌ Updated status to FAILED for video ${videoId}`);
-            } catch (dbError) {
-              const err = dbError as Error;
-              console.error("Failed to update failure status in DB:", err.message);
+            const updated = await prisma.video.updateMany({
+              where: { id: videoId },
+              data: {
+                status: "FAILED",
+                description: `Error: ${reason}`,
+              },
+            });
+            if (updated.count === 0) {
+              console.warn(`⚠️ Skipping TRANSCODING_FAILED for deleted/missing video ${videoId}`);
+              return;
             }
+            if (videoRedis.status === "ready") {
+              const failMsg = JSON.stringify({
+                videoId,
+                percent: 0,
+                status: "FAILED",
+                error: reason,
+              });
+              await videoRedis.set(`transcode:progress:${videoId}`, failMsg, "EX", 3600).catch(() => {});
+              await videoRedis.publish("transcode-progress", failMsg).catch(() => {});
+            }
+            console.log(`❌ Updated status to FAILED for video ${videoId}`);
           }
+        }
+      };
+
+      try {
+        if (videoRedis.status === "ready") {
+          const { claimed } = await claimEvent(videoRedis, "video-service", eventId, 300, processMessage);
+          if (!claimed) {
+            console.log(`🔒 Duplicate event ${eventId} skipped in video-service.`);
+          }
+        } else {
+          await processMessage();
         }
       } catch (error) {
         const err = error as Error;
