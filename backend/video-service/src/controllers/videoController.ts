@@ -116,97 +116,132 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
       }
     }
 
+    const rawIdempotencyKey = req.header("Idempotency-Key")?.trim();
+    const idemRedisKey = rawIdempotencyKey ? `idempotency:upload:${rawIdempotencyKey}` : null;
+    let acquiredIdemLock = false;
+
+    if (idemRedisKey && videoRedis.status === "ready") {
+      const cached = await videoRedis.get(idemRedisKey).catch(() => null);
+      if (cached && cached !== "__IN_PROGRESS__") {
+        const parsed = JSON.parse(cached);
+        return res.status(parsed.status || 200).json(parsed.body);
+      }
+      const locked = await videoRedis.set(idemRedisKey, "__IN_PROGRESS__", "EX", 60, "NX").catch(() => null);
+      if (!locked) {
+        const retryCached = await videoRedis.get(idemRedisKey).catch(() => null);
+        if (retryCached && retryCached !== "__IN_PROGRESS__") {
+          const parsed = JSON.parse(retryCached);
+          return res.status(parsed.status || 200).json(parsed.body);
+        }
+        return res.status(409).json({ error: "Request with this Idempotency-Key is already in progress" });
+      }
+      acquiredIdemLock = true;
+    }
+
     // Attaching a video to a Series always classifies it under SERIES
     const resolvedType: ValidContentType = cleanedSeriesId
       ? "SERIES"
       : normalizeContentType(contentType);
     const cleanedTags = normalizeTags(tags);
 
-    // Save metadata and Outbox Event atomically using Prisma Transaction
-    const newVideo = await prisma.$transaction(async (tx) => {
-      const video = await tx.video.create({
-        data: {
-          title: title,
-          description: description || "",
-          filename: fileKey,
-          url: `${process.env.CLOUDFRONT_URL}/${fileKey}`,
-          thumbnailUrl: thumbnailKey ? `${process.env.CLOUDFRONT_URL}/${thumbnailKey}` : null,
-          backdropUrl: backdropKey
-            ? `${process.env.CLOUDFRONT_URL}/${backdropKey}`
-            : backdropUrl || null,
-          releaseYear: parseOptionalInt(releaseYear) || new Date().getFullYear(),
-          maturityRating: normalizeMaturityRating(maturityRating),
-          categoryId: categoryId || null,
-          tags: cleanedTags,
-          contentType: resolvedType,
-          isFeatured: Boolean(isFeatured),
-          heroOrder: parseOptionalInt(heroOrder),
-          heroExpireAt: parseOptionalDate(heroExpireAt),
-          publishStatus: normalizePublishStatus(publishStatus),
-          publishAt: parseOptionalDate(publishAt),
-          expireAt: parseOptionalDate(expireAt),
-          durationLabel: durationLabel ? String(durationLabel).trim() : null,
-          introStartSec: parseNonNegativeInt(introStartSec),
-          introEndSec: parseNonNegativeInt(introEndSec),
-          creditsStartSec: parseNonNegativeInt(creditsStartSec),
-          ...(cleanedSeriesId ? { series: { connect: { id: cleanedSeriesId } } } : {}),
-          seasonNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(seasonNumber) : null,
-          episodeNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(episodeNumber) : null,
-          author: {
-            connectOrCreate: {
-              where: { id: cleanedAdminId },
-              create: {
-                id: cleanedAdminId,
-                username: req.body.adminUsername || "Staff",
-                email: req.body.adminEmail || req.user?.email || "admin@velorix.io"
+    let newVideo;
+    try {
+      // Save metadata and Outbox Event atomically using Prisma Transaction
+      newVideo = await prisma.$transaction(async (tx) => {
+        const video = await tx.video.create({
+          data: {
+            title: title,
+            description: description || "",
+            filename: fileKey,
+            url: `${process.env.CLOUDFRONT_URL}/${fileKey}`,
+            thumbnailUrl: thumbnailKey ? `${process.env.CLOUDFRONT_URL}/${thumbnailKey}` : null,
+            backdropUrl: backdropKey
+              ? `${process.env.CLOUDFRONT_URL}/${backdropKey}`
+              : backdropUrl || null,
+            releaseYear: parseOptionalInt(releaseYear) || new Date().getFullYear(),
+            maturityRating: normalizeMaturityRating(maturityRating),
+            categoryId: categoryId || null,
+            tags: cleanedTags,
+            contentType: resolvedType,
+            isFeatured: Boolean(isFeatured),
+            heroOrder: parseOptionalInt(heroOrder),
+            heroExpireAt: parseOptionalDate(heroExpireAt),
+            publishStatus: normalizePublishStatus(publishStatus),
+            publishAt: parseOptionalDate(publishAt),
+            expireAt: parseOptionalDate(expireAt),
+            durationLabel: durationLabel ? String(durationLabel).trim() : null,
+            introStartSec: parseNonNegativeInt(introStartSec),
+            introEndSec: parseNonNegativeInt(introEndSec),
+            creditsStartSec: parseNonNegativeInt(creditsStartSec),
+            ...(cleanedSeriesId ? { series: { connect: { id: cleanedSeriesId } } } : {}),
+            seasonNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(seasonNumber) : null,
+            episodeNumber: cleanedSeriesId || resolvedType === "SERIES" ? parseOptionalInt(episodeNumber) : null,
+            author: {
+              connectOrCreate: {
+                where: { id: cleanedAdminId },
+                create: {
+                  id: cleanedAdminId,
+                  username: req.body.adminUsername || "Staff",
+                  email: req.body.adminEmail || req.user?.email || "admin@velorix.io"
+                }
               }
+            },
+
+          },
+          include: {
+            series: {
+              select: { id: true, title: true, thumbnailUrl: true },
+            },
+          },
+        });
+
+        await tx.outboxEvent.create({
+          data: {
+            aggregateId: video.id,
+            eventType: "VIDEO_UPLOADED",
+            payload: {
+              videoId: video.id,
+              title: video.title,
+              description: video.description,
+              thumbnailUrl: video.thumbnailUrl,
+              category: video.categoryId,
+              tags: video.tags,
+              contentType: video.contentType,
+              isFeatured: video.isFeatured,
+              publishStatus: video.publishStatus,
+              publishAt: video.publishAt,
+              expireAt: video.expireAt,
+              status: video.status,
+              views: video.views,
+              createdAt: video.createdAt,
+              seriesId: video.seriesId,
+              seasonNumber: video.seasonNumber,
+              episodeNumber: video.episodeNumber,
+              fileKey: video.filename,
+              subtitles: Array.isArray(subtitles) ? subtitles : [],
+              adminId: cleanedAdminId,
             }
-          },
-
-        },
-        include: {
-          series: {
-            select: { id: true, title: true, thumbnailUrl: true },
-          },
-        },
-      });
-
-      await tx.outboxEvent.create({
-        data: {
-          aggregateId: video.id,
-          eventType: "VIDEO_UPLOADED",
-          payload: {
-            videoId: video.id, 
-            title: video.title,
-            description: video.description,
-            thumbnailUrl: video.thumbnailUrl,
-            category: video.categoryId,
-            tags: video.tags,
-            contentType: video.contentType,
-            isFeatured: video.isFeatured,
-            publishStatus: video.publishStatus,
-            publishAt: video.publishAt,
-            expireAt: video.expireAt,
-            status: video.status,
-            views: video.views,
-            createdAt: video.createdAt,
-            seriesId: video.seriesId,
-            seasonNumber: video.seasonNumber,
-            episodeNumber: video.episodeNumber,
-            fileKey: video.filename,
-            subtitles: Array.isArray(subtitles) ? subtitles : [],
-            adminId: cleanedAdminId,
           }
-        }
-      });
+        });
 
-      return video;
-    });
+        return video;
+      });
+    } catch (txErr) {
+      if (acquiredIdemLock && idemRedisKey) {
+        await videoRedis.del(idemRedisKey).catch(() => {});
+      }
+      throw txErr;
+    }
+
+    const responseBody = { message: "video Upload successfully", video: newVideo };
+    if (idemRedisKey && videoRedis.status === "ready") {
+      await videoRedis
+        .set(idemRedisKey, JSON.stringify({ status: 200, body: responseBody }), "EX", 86400)
+        .catch(() => {});
+    }
 
     await invalidateVideoCache();
-    res
-      .status(200)
-      .json({ message: "video Upload successfully", video: newVideo });
+    res.status(200).json(responseBody);
   } catch (error: any) {
     console.error("Upload Error:", error);
 
@@ -566,9 +601,23 @@ export const getVideoById = async (req: Request, res: Response): Promise<any> =>
 export const incrementViewCount = async (req: Request, res: Response): Promise<any> => {
   try {
     const id = req.params.id as string;
-    const redisViews = await recordViewInRedis(id);
-    if (redisViews !== null) {
-      return res.json({ success: true, id, views: redisViews, buffered: true });
+    const viewerKey = String(
+      req.body?.profileId ||
+        (req.user as any)?.activeProfileId ||
+        req.user?.id ||
+        req.header("x-profile-id") ||
+        req.ip ||
+        "anonymous"
+    );
+    const redisResult = await recordViewInRedis(id, viewerKey);
+    if (redisResult !== null) {
+      return res.json({
+        success: true,
+        id,
+        views: redisResult.views,
+        buffered: true,
+        deduplicated: redisResult.deduplicated,
+      });
     }
 
     const updated = await prisma.video.update({

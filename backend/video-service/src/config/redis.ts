@@ -124,18 +124,40 @@ export const withVideoReadCache = async <T>(
 };
 
 /**
- * Write-behind view increment in Redis (HINCRBY), periodically flushed to MySQL.
+ * Write-behind view increment in Redis (HINCRBY), deduplicated per profile+video for 30s,
+ * and periodically flushed to MySQL.
  */
-export const recordViewInRedis = async (videoId: string): Promise<number | null> => {
+export const recordViewInRedis = async (
+  videoId: string,
+  profileId?: string
+): Promise<{ views: number; deduplicated: boolean } | null> => {
   try {
     if (videoRedis.status !== "ready") return null;
 
-    const delta = await videoRedis.hincrby(VIEW_BUFFER_HASH, videoId, 1);
     const liveKey = `video:views:live:${videoId}`;
+
+    if (profileId) {
+      const dedupKey = `view:dedup:${profileId}:${videoId}`;
+      const acquired = await videoRedis.set(dedupKey, "1", "EX", 30, "NX");
+      if (!acquired) {
+        const existingLive = await videoRedis.get(liveKey);
+        if (existingLive !== null) {
+          return { views: parseInt(existingLive, 10) || 0, deduplicated: true };
+        }
+        const row = await prisma.video.findUnique({
+          where: { id: videoId },
+          select: { views: true },
+        });
+        if (!row) return null;
+        return { views: row.views || 0, deduplicated: true };
+      }
+    }
+
+    const delta = await videoRedis.hincrby(VIEW_BUFFER_HASH, videoId, 1);
     const existingLive = await videoRedis.get(liveKey);
     if (existingLive !== null) {
       const next = await videoRedis.incr(liveKey);
-      return next;
+      return { views: next, deduplicated: false };
     }
 
     const row = await prisma.video.findUnique({
@@ -146,7 +168,7 @@ export const recordViewInRedis = async (videoId: string): Promise<number | null>
 
     const computed = (row.views || 0) + delta;
     await videoRedis.set(liveKey, String(computed), "EX", 60);
-    return computed;
+    return { views: computed, deduplicated: false };
   } catch {
     return null;
   }
