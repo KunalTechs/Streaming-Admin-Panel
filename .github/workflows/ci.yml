@@ -51,9 +51,13 @@ jobs:
         working-directory: backend/video-service
         run: npm run build
 
-      - name: Run unit & MySQL integration tests
+      - name: Run unit tests
         working-directory: backend/video-service
         run: npm test
+
+      - name: Run MySQL integration tests
+        working-directory: backend/video-service
+        run: npm run test:integration
 
   transcoder-worker:
     runs-on: ubuntu-latest

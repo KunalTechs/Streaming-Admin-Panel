@@ -5,40 +5,42 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || "test_jwt_secret";
 process.env.USER_JWT_SECRET = process.env.USER_JWT_SECRET || "test_user_jwt_secret";
 process.env.HLS_DRM_SECRET = process.env.HLS_DRM_SECRET || "test_hls_secret";
 
+const dbUrl = process.env.DATABASE_URL || "";
+const dbName = (() => {
+    try {
+        return new URL(dbUrl).pathname.replace(/^\//, "");
+    } catch {
+        return "";
+    }
+})();
+
+if (!/(test|ci)/i.test(dbName)) {
+    throw new Error(
+        `Refusing to run outbox.integration.test.ts against non-test database "${dbName || "(unset)"}". ` +
+            `Set DATABASE_URL to a database whose name contains "test" or "ci" (e.g., video_test_db).`
+    );
+}
+
 const { default: prisma } = await import("../config/prisma.js");
 const { pollOutboxBatch } = await import("../services/outbox.service.js");
 
-let dbAvailable = false;
 const runId = randomUUID();
 
 beforeAll(async () => {
-    try {
-        await prisma.$queryRaw`SELECT 1`;
-        dbAvailable = true;
-    } catch (err) {
-        if (process.env.RUN_DB_INTEGRATION === "1") {
-            throw err;
-        }
-        dbAvailable = false;
-    }
+    await prisma.$queryRaw`SELECT 1`;
 });
 
 afterAll(async () => {
-    if (dbAvailable) {
-        await prisma.outboxEvent.deleteMany({
+    await prisma.outboxEvent
+        .deleteMany({
             where: { aggregateId: { startsWith: `int-${runId}-` } },
-        }).catch(() => {});
-    }
+        })
+        .catch(() => {});
     await prisma.$disconnect().catch(() => {});
 });
 
 describe("Outbox real MySQL integration", () => {
-    it("concurrent pollOutboxBatch calls emit all 50 PENDING rows exactly once", async ({ skip }) => {
-        if (!dbAvailable) {
-            skip();
-            return;
-        }
-
+    it("concurrent pollOutboxBatch calls emit all 50 PENDING rows exactly once", async () => {
         const totalRows = 50;
         const rowsToInsert = Array.from({ length: totalRows }, (_, i) => ({
             id: randomUUID(),
@@ -63,7 +65,6 @@ describe("Outbox real MySQL integration", () => {
         };
         const fakeDlq = async () => {};
 
-        // 50 rows / 20 per batch = 3 rounds of two concurrent pollers
         for (let round = 0; round < 5; round++) {
             const [a, b] = await Promise.all([
                 pollOutboxBatch({ prismaClient: prisma, emitFn: fakeEmit, dlqFn: fakeDlq }),

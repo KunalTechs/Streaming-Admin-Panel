@@ -8,7 +8,8 @@
       "build": "tsc",
       "start": "node dist/server.js",
       "dev": "tsx watch src/server.ts",
-      "test": "vitest run",
+      "test": "vitest run --exclude src/__tests__/outbox.integration.test.ts",
+      "test:integration": "vitest run src/__tests__/outbox.integration.test.ts",
       "postinstall": "prisma generate"
    },
    "keywords": [],

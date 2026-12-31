@@ -481,6 +481,23 @@ npm --prefix backend/transcoder-worker exec tsx backend/transcoder-worker/script
 | **`transcoder-benchmark.ts`** | `10s` 1080p -> 4 ABR + Sprites | `1.40x` realtime (`Concurrency=1`) | **0%** | `7.14 s` single / `12.87 s` for 2 parallel (`1.55x` agg.) |
 | **`chaos-resilience-test.ps1`** | Live Opossum Fault Injection | All 8 Services Registered | **0%** | `CLOSED -> OPEN (degraded=True) -> CLOSED` verified |
 
+### Unit & Outbox MySQL Integration Tests
+
+```powershell
+# Unit tests (no live DB/Redis/Kafka required)
+npm --prefix backend/video-service test
+npm --prefix backend/transcoder-worker test
+
+# 1. Create an isolated test database on the running MySQL 8 container (mysql-video-db)
+docker exec mysql-video-db mysql -uroot -p<MYSQL_ROOT_PASSWORD> -e "CREATE DATABASE IF NOT EXISTS video_test_db;"
+
+# 2. Push Prisma schema and run the real MySQL outbox concurrency integration test
+#    (refuses to run unless DATABASE_URL targets a database containing "test" or "ci")
+$env:DATABASE_URL="mysql://root:<MYSQL_ROOT_PASSWORD>@127.0.0.1:3307/video_test_db"
+npx --prefix backend/video-service prisma db push --skip-generate
+npm --prefix backend/video-service run test:integration
+```
+
 ---
 
 ## 🛡️ Security, Identity & RBAC Matrix
