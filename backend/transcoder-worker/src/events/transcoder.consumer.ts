@@ -5,6 +5,7 @@ import { redisClient } from "../config/redis.js";
 import { extractKafkaTraceContext, propagation } from "../config/tracing.js";
 import { emitTranscoderDLQEvent } from "./transcoder.producer.js";
 import { claimEvent, RedisClaimClient } from "../utils/claimEvent.js";
+import { logger } from "../utils/logger.js";
 
 export interface TranscoderConsumerDeps {
     redis?: RedisClaimClient;
@@ -26,7 +27,7 @@ export const handleTranscoderMessage = async (
         payload = JSON.parse(rawValue.toString());
     } catch (parseErr) {
         const err = parseErr as Error;
-        console.error("❌ Invalid JSON in transcoder-worker Kafka message:", err.message);
+        logger.error({ err: err.message }, "Invalid JSON in transcoder-worker Kafka message");
         await dlqFn({
             reason: "INVALID_JSON",
             error: err.message,
@@ -53,7 +54,7 @@ export const handleTranscoderMessage = async (
 
     if (payload.event === "VIDEO_UPLOADED") {
         const { claimed } = await claimEvent(redis, "transcoder-worker", eventId, 300, async () => {
-            console.log(`📥 New Video Event Received: ${videoId}. Offloading to BullMQ...`);
+            logger.info({ videoId, eventId }, "New Video Event Received, offloading to BullMQ");
 
             const carrier: Record<string, string> = {};
             const kafkaCtx = extractKafkaTraceContext(headers as any);
@@ -64,11 +65,11 @@ export const handleTranscoderMessage = async (
                 { videoId, s3Key, subtitles, traceparent: carrier.traceparent },
                 { jobId: videoId }
             );
-            console.log(`✅ Job enqueued in BullMQ for video ${videoId}`);
+            logger.info({ videoId, eventId }, "Job enqueued in BullMQ");
         });
 
         if (!claimed) {
-            console.log(`🔒 Duplicate event detected for ${eventId}. Skipping processing.`);
+            logger.info({ eventId }, "Duplicate event detected, skipping processing");
         }
         return;
     }

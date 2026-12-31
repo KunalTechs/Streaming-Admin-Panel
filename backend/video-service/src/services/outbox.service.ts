@@ -1,5 +1,6 @@
 import prisma from "../config/prisma.js";
 import { emitVideoEvent, emitVideoDLQEvent } from "../events/videoservice.producer.js";
+import { logger } from "../utils/logger.js";
 
 const MAX_OUTBOX_ATTEMPTS = 5;
 const CLAIM_LEASE_MS = 60_000;
@@ -60,7 +61,7 @@ export const pollOutboxBatch = async (deps: OutboxDeps = {}): Promise<number> =>
         const enrichedPayload = { ...rawPayload, eventId: event.id };
 
         try {
-            console.log(`📤 Outbox Flushing Event: ${event.eventType} (ID: ${event.id})`);
+            logger.info({ eventType: event.eventType, eventId: event.id }, "Outbox flushing event");
             await emitFn(event.eventType, enrichedPayload, {
                 eventId: event.id,
                 key: videoId,
@@ -80,9 +81,9 @@ export const pollOutboxBatch = async (deps: OutboxDeps = {}): Promise<number> =>
             const isTerminal = nextAttempts >= MAX_OUTBOX_ATTEMPTS;
             const failureNow = (deps.nowFn ?? Date.now)();
 
-            console.error(
-                `❌ Failed to publish outbox event ${event.id} (attempt ${nextAttempts}/${MAX_OUTBOX_ATTEMPTS}):`,
-                error.message
+            logger.error(
+                { eventId: event.id, attempt: nextAttempts, maxAttempts: MAX_OUTBOX_ATTEMPTS, err: error.message },
+                "Failed to publish outbox event"
             );
 
             await db.outboxEvent.update({
@@ -123,7 +124,7 @@ export const pollOutboxBatch = async (deps: OutboxDeps = {}): Promise<number> =>
 let isPolling = false;
 
 export const startOutboxPublisher = (intervalMs: number = 3000): void => {
-    console.log(`📦 Transactional Outbox Publisher started (polling every ${intervalMs}ms)...`);
+    logger.info({ intervalMs }, "Transactional Outbox Publisher started");
 
     setInterval(async () => {
         if (isPolling) return;
@@ -133,7 +134,7 @@ export const startOutboxPublisher = (intervalMs: number = 3000): void => {
             await pollOutboxBatch();
         } catch (error) {
             const err = error as Error;
-            console.error("Outbox Poller Error:", err.message);
+            logger.error({ err: err.message }, "Outbox Poller Error");
         } finally {
             isPolling = false;
         }

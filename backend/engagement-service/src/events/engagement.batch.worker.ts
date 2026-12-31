@@ -1,5 +1,6 @@
 import { consumer, ensureEngagementTopics } from "../config/kafka.js";
 import { dbPool } from "../config/db.js";
+import { logger } from "../utils/logger.js";
 
 export interface HeartbeatPayload {
     userId: string;
@@ -17,7 +18,7 @@ export const startBatchWriterWorker = async (): Promise<void> => {
     await consumer.connect();
     await consumer.subscribe({ topic: "playback-heartbeats", fromBeginning: false });
 
-    console.log("📥 Engagement Batch Writer Worker subscribed to playback-heartbeats...");
+    logger.info("Engagement Batch Writer Worker subscribed to playback-heartbeats");
 
     if (!flushTimer) {
         flushTimer = setInterval(flushBufferToDB, 15000);
@@ -54,7 +55,7 @@ const flushBufferToDB = async (): Promise<void> => {
     const records = Array.from(heartbeatBuffer.values());
     heartbeatBuffer.clear();
 
-    console.log(`💾 Flushing ${records.length} heartbeat records to MySQL in a single batch query...`);
+    logger.info({ count: records.length }, "Flushing heartbeat records to MySQL");
 
     try {
         const valueTuples: string[] = [];
@@ -75,10 +76,10 @@ const flushBufferToDB = async (): Promise<void> => {
         `;
 
         await dbPool.query(sql, queryParams);
-        console.log(`✅ Bulk upsert completed successfully for ${records.length} video progress records.`);
+        logger.info({ count: records.length }, "Bulk upsert completed for video progress records");
     } catch (error) {
         const err = error as Error;
-        console.error("❌ Bulk DB Upsert Error:", err.message);
+        logger.error({ err: err.message }, "Bulk DB Upsert Error");
         for (const r of records) {
             const key = `${r.userId}:${r.videoId}`;
             if (!heartbeatBuffer.has(key)) {

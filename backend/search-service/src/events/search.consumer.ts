@@ -3,12 +3,13 @@ import { bumpSearchCacheVersion, redisClient } from "../config/redis.js";
 import { context, extractKafkaTraceContext, getTracer } from "../config/tracing.js";
 import { deleteVideoFromIndex, deleteCategoryFromIndex, indexCategory, indexVideo, updateVideoInIndex, VideoIndexData, CategoryIndexData } from "../services/indexing.service.js";
 import { claimEvent } from "../utils/claimEvent.js";
+import { logger } from "../utils/logger.js";
 
 export const startSearchConsumer = async (): Promise<void> => {
     await consumer.connect();
     await consumer.subscribe({ topics: ["video-events", "category-events"], fromBeginning: false });
 
-    console.log("📥 Search Kafka Consumer Running...");
+    logger.info("Search Kafka Consumer Running");
 
     await consumer.run({
         eachMessage: async ({ topic, message }) => {
@@ -19,7 +20,7 @@ export const startSearchConsumer = async (): Promise<void> => {
                 event = JSON.parse(message.value.toString());
             } catch (parseErr) {
                 const err = parseErr as Error;
-                console.error(`❌ Invalid JSON in search-service on topic ${topic}:`, err.message);
+                logger.error({ topic, err: err.message }, "Invalid JSON in search-service");
                 return;
             }
 
@@ -40,7 +41,7 @@ export const startSearchConsumer = async (): Promise<void> => {
             const kafkaCtx = extractKafkaTraceContext(message.headers);
             const tracer = getTracer("search-service");
 
-            console.log(`Received event: ${eventType} from topic: ${topic}`);
+            logger.info({ eventType, topic, eventId }, "Received Kafka event");
 
             const processEvent = async () =>
                 context.with(kafkaCtx, () =>

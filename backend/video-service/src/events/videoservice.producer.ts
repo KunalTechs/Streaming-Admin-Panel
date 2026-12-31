@@ -1,5 +1,6 @@
 import { producer } from "../config/kafka.js";
 import { injectKafkaTraceHeaders } from "../config/tracing.js";
+import { logger } from "../utils/logger.js";
 
 let isProducerConnected = false;
 
@@ -8,9 +9,9 @@ export const connectVideoProducer = async (): Promise<void> => {
         try {
             await producer.connect();
             isProducerConnected = true;
-            console.log("✅ Video Kafka Producer Connected");
+            logger.info("Video Kafka Producer Connected");
         } catch (error) {
-            console.error("❌ Kafka Producer Connection Error in Video Service:", error);
+            logger.error({ err: error }, "Kafka Producer Connection Error in Video Service");
         }
     }
 };
@@ -44,9 +45,9 @@ export const emitVideoEvent = async (
                 },
             ],
         });
-        console.log(`📡 Video Event Published to Kafka [key: ${key}]: ${event}`);
+        logger.info({ key, event, eventId }, "Video Event Published to Kafka");
     } catch (error) {
-        console.error("❌ Kafka Producer Error in Video Service:", error);
+        logger.error({ err: error }, "Kafka Producer Error in Video Service");
         throw error;
     }
 };
@@ -70,8 +71,8 @@ export const emitVideoDLQEvent = async (errorPayload: Record<string, unknown>): 
                 },
             ],
         });
-        console.log(`⚠️ DLQ Event Published to video-events-dlq [key: ${key}]`);
+        logger.warn({ key }, "DLQ Event Published to video-events-dlq");
     } catch (error) {
-        console.error("❌ Failed to emit Video DLQ event:", error);
+        logger.error({ err: error }, "Failed to emit Video DLQ event");
     }
 };

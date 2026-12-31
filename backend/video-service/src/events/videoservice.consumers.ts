@@ -3,6 +3,7 @@ import prisma from "../config/prisma.js";
 import { invalidateVideoCache, videoRedis } from "../config/redis.js";
 import { claimEvent } from "../utils/claimEvent.js";
 import { emitVideoDLQEvent } from "./videoservice.producer.js";
+import { logger } from "../utils/logger.js";
 
 export interface AdminDeletionPayload {
     deletedAdminId: string;
@@ -53,7 +54,7 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
     fromBeginning: false,
   });
 
-  console.log("📥 Video Service Consumer listening on separate topics...");
+  logger.info("Video Service Consumer listening on separate topics");
 
   await consumer.run({
     eachMessage: async ({ topic, message }) => {
@@ -64,7 +65,7 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
         payload = JSON.parse(message.value.toString());
       } catch (parseErr) {
         const err = parseErr as Error;
-        console.error(`❌ Invalid JSON on topic ${topic}:`, err.message);
+        logger.error({ topic, err: err.message }, "Invalid JSON in video-service consumer");
         await emitVideoDLQEvent({
           topic,
           reason: "INVALID_JSON",
@@ -199,12 +200,12 @@ export const initVideoServiceConsumers = async (): Promise<void> => {
               await videoRedis.set(`transcode:progress:${videoId}`, doneMsg, "EX", 3600).catch(() => {});
               await videoRedis.publish("transcode-progress", doneMsg).catch(() => {});
             }
-            console.log(`✅ Video ${videoId} is now LIVE.`);
+            logger.info({ videoId }, "Video is now LIVE");
 
           } else if (eventName === "TRANSCODING_FAILED") {
             const { videoId, reason } = data;
             if (!videoId) return;
-            console.error(`⚠️ Video ${videoId} failed processing: ${reason}`);
+            logger.error({ videoId, reason }, "Video failed processing");
 
             const updated = await prisma.video.updateMany({
               where: { id: videoId },

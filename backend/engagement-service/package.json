@@ -21,7 +21,8 @@
     "express": "^4.19.2",
     "ioredis": "^5.4.1",
     "kafkajs": "^2.2.4",
-    "mysql2": "^3.9.7"
+    "mysql2": "^3.9.7",
+    "pino": "^10.4.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
