@@ -7,6 +7,8 @@
   },
   "variable": [
     { "key": "baseUrl", "value": "http://localhost:4000", "type": "string" },
+    { "key": "admin_email", "value": "", "type": "string" },
+    { "key": "admin_password", "value": "", "type": "string" },
     { "key": "adminToken", "value": "", "type": "string" },
     { "key": "userToken", "value": "", "type": "string" },
     { "key": "userRefreshToken", "value": "", "type": "string" },
@@ -68,7 +70,7 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"admin@streampulse.io\",\n  \"password\": \"admin1234\"\n}"
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\"\n}"
             },
             "url": "{{baseUrl}}/api/auth/login"
           },

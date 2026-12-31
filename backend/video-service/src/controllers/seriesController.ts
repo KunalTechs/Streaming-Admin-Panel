@@ -217,7 +217,7 @@ export const createSeries = async (req: Request, res: Response): Promise<any> =>
             where: { id: cleanedAdminId },
             create: {
               id: cleanedAdminId,
-              username: resolvedEmail,
+              username: req.body.adminUsername || "Staff",
               email: resolvedEmail,
             },
           },

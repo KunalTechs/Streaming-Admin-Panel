@@ -27,6 +27,7 @@ import {
 } from "./src/config/serviceRegistry.js";
 
 const app = express();
+app.disable("x-powered-by");
 const PORT = process.env.PORT || 4000;
 
 startServiceRegistrySync(10000);

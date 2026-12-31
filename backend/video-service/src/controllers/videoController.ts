@@ -157,7 +157,7 @@ export const uploadVideo = async (req: Request, res: Response): Promise<any> => 
               where: { id: cleanedAdminId },
               create: {
                 id: cleanedAdminId,
-                username: req.body.adminEmail || req.user?.email || "Admin User",
+                username: req.body.adminUsername || "Staff",
                 email: req.body.adminEmail || req.user?.email || "admin@velorix.io"
               }
             }
