@@ -14,7 +14,7 @@ const dbName = (() => {
     }
 })();
 
-if (!/(test|ci)/i.test(dbName)) {
+if (!/(^|[_-])(test|ci)([_-]|$)/i.test(dbName)) {
     throw new Error(
         `Refusing to run outbox.integration.test.ts against non-test database "${dbName || "(unset)"}". ` +
             `Set DATABASE_URL to a database whose name contains "test" or "ci" (e.g., video_test_db).`
