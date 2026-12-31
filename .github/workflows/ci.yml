@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  video-service:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_password
+          MYSQL_DATABASE: video_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pci_root_password"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: mysql://root:ci_root_password@127.0.0.1:3306/video_ci
+      JWT_SECRET: ci_jwt_secret
+      USER_JWT_SECRET: ci_user_jwt_secret
+      HLS_DRM_SECRET: ci_hls_secret
+      RUN_DB_INTEGRATION: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/video-service/package-lock.json
+
+      - name: Install dependencies (runs postinstall prisma generate)
+        working-directory: backend/video-service
+        run: npm ci
+
+      - name: Push Prisma schema to MySQL 8
+        working-directory: backend/video-service
+        run: npx prisma db push --skip-generate
+
+      - name: Typecheck
+        working-directory: backend/video-service
+        run: npm run build
+
+      - name: Run unit & MySQL integration tests
+        working-directory: backend/video-service
+        run: npm test
+
+  transcoder-worker:
+    runs-on: ubuntu-latest
+    env:
+      HLS_DRM_SECRET: ci_hls_secret
+      AWS_ACCESS_KEY: ci_access_key
+      AWS_SECRET_KEY: ci_secret_key
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/transcoder-worker/package-lock.json
+
+      - name: Install dependencies
+        working-directory: backend/transcoder-worker
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: backend/transcoder-worker
+        run: npm run build
+
+      - name: Run tests
+        working-directory: backend/transcoder-worker
+        run: npm test

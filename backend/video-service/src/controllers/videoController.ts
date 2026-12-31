@@ -21,6 +21,7 @@ export const uploadVideo = async (req: Request, res: Response, next: NextFunctio
   try {
     const result = await uploadVideoService({
       body: req.body,
+      callerId: req.user?.id || req.body?.adminId,
       userEmail: req.user?.email,
       idempotencyKey: req.header("Idempotency-Key") ?? undefined,
     });

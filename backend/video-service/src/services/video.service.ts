@@ -66,9 +66,26 @@ const normalizeMaturityRating = (value: unknown): string => {
 
 export interface UploadVideoInput {
   body: Record<string, any>;
+  callerId?: string;
   userEmail?: string;
   idempotencyKey?: string;
 }
+
+const canonicalize = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.keys(value as Record<string, unknown>)
+      .sort()
+      .reduce<Record<string, unknown>>((acc, key) => {
+        acc[key] = canonicalize((value as Record<string, unknown>)[key]);
+        return acc;
+      }, {});
+  }
+  return value;
+};
+
+const hashRequestBody = (body: Record<string, unknown>): string =>
+  crypto.createHash("sha256").update(JSON.stringify(canonicalize(body))).digest("hex");
 
 export interface UploadVideoDeps {
   prismaClient?: typeof prisma;
@@ -132,14 +149,21 @@ export const uploadVideoService = async (
     }
   }
 
+  const callerId = String(input.callerId || cleanedAdminId).replace(/"/g, "");
   const rawIdempotencyKey = input.idempotencyKey?.trim();
-  const idemRedisKey = rawIdempotencyKey ? `idempotency:upload:${rawIdempotencyKey}` : null;
+  const idemRedisKey = rawIdempotencyKey
+    ? `idempotency:upload:${callerId}:${rawIdempotencyKey}`
+    : null;
+  const bodyHash = rawIdempotencyKey ? hashRequestBody(input.body) : null;
   let acquiredIdemLock = false;
 
   if (idemRedisKey && redis.status === "ready") {
     const cached = await redis.get(idemRedisKey).catch(() => null);
     if (cached && cached !== "__IN_PROGRESS__") {
       const parsed = JSON.parse(cached);
+      if (parsed.bodyHash && bodyHash && parsed.bodyHash !== bodyHash) {
+        throw new AppError("Idempotency-Key reused with a different request body", 422);
+      }
       return { status: parsed.status || 200, body: parsed.body };
     }
     const locked = await redis.set(idemRedisKey, "__IN_PROGRESS__", "EX", 60, "NX").catch(() => null);
@@ -147,6 +171,9 @@ export const uploadVideoService = async (
       const retryCached = await redis.get(idemRedisKey).catch(() => null);
       if (retryCached && retryCached !== "__IN_PROGRESS__") {
         const parsed = JSON.parse(retryCached);
+        if (parsed.bodyHash && bodyHash && parsed.bodyHash !== bodyHash) {
+          throw new AppError("Idempotency-Key reused with a different request body", 422);
+        }
         return { status: parsed.status || 200, body: parsed.body };
       }
       throw new AppError("Request with this Idempotency-Key is already in progress", 409);
@@ -249,7 +276,12 @@ export const uploadVideoService = async (
   const responseBody = { message: "video Upload successfully", video: newVideo };
   if (idemRedisKey && redis.status === "ready") {
     await redis
-      .set(idemRedisKey, JSON.stringify({ status: 200, body: responseBody }), "EX", 86400)
+      .set(
+        idemRedisKey,
+        JSON.stringify({ status: 200, body: responseBody, bodyHash }),
+        "EX",
+        86400
+      )
       .catch(() => {});
   }
 

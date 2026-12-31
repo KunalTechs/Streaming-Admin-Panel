@@ -23,43 +23,49 @@ function createMockRedis() {
     };
 }
 
+function createMockPrisma() {
+    const createdVideos: any[] = [];
+    const createdOutbox: any[] = [];
+
+    const mockPrisma = {
+        series: { findUnique: vi.fn() },
+        $transaction: vi.fn(async (fn: any) => {
+            const tx = {
+                video: {
+                    create: vi.fn(async ({ data }: any) => {
+                        const v = {
+                            id: `vid-${createdVideos.length + 1}`,
+                            ...data,
+                            status: "PENDING",
+                            views: 0,
+                            createdAt: new Date("2026-01-01T00:00:00Z"),
+                        };
+                        createdVideos.push(v);
+                        return v;
+                    }),
+                },
+                outboxEvent: {
+                    create: vi.fn(async ({ data }: any) => {
+                        createdOutbox.push(data);
+                        return data;
+                    }),
+                },
+            };
+            return fn(tx);
+        }),
+    };
+
+    return { mockPrisma, createdVideos, createdOutbox };
+}
+
 describe("Upload HTTP idempotency", () => {
     it("creates only one video and one outbox event for repeated Idempotency-Key", async () => {
-        const createdVideos: any[] = [];
-        const createdOutbox: any[] = [];
-
-        const mockPrisma = {
-            series: { findUnique: vi.fn() },
-            $transaction: vi.fn(async (fn: any) => {
-                const tx = {
-                    video: {
-                        create: vi.fn(async ({ data }: any) => {
-                            const v = {
-                                id: `vid-${createdVideos.length + 1}`,
-                                ...data,
-                                status: "PENDING",
-                                views: 0,
-                                createdAt: new Date("2026-01-01T00:00:00Z"),
-                            };
-                            createdVideos.push(v);
-                            return v;
-                        }),
-                    },
-                    outboxEvent: {
-                        create: vi.fn(async ({ data }: any) => {
-                            createdOutbox.push(data);
-                            return data;
-                        }),
-                    },
-                };
-                return fn(tx);
-            }),
-        };
-
+        const { mockPrisma, createdVideos, createdOutbox } = createMockPrisma();
         const mockRedis = createMockRedis();
         const invalidateCacheFn = vi.fn(async () => {});
 
         const input = {
+            callerId: "admin-1",
             idempotencyKey: "req-idem-123",
             userEmail: "admin@velorix.io",
             body: {
@@ -86,5 +92,77 @@ describe("Upload HTTP idempotency", () => {
         expect(second.body.video.id).toBe(first.body.video.id);
         expect(createdVideos).toHaveLength(1);
         expect(createdOutbox).toHaveLength(1);
+    });
+
+    it("does not collide when two different callers use the same Idempotency-Key", async () => {
+        const { mockPrisma, createdVideos, createdOutbox } = createMockPrisma();
+        const mockRedis = createMockRedis();
+        const invalidateCacheFn = vi.fn(async () => {});
+
+        const resA = await uploadVideoService(
+            {
+                callerId: "admin-A",
+                idempotencyKey: "shared-key-1",
+                body: {
+                    title: "Movie A",
+                    adminId: "admin-A",
+                    fileKey: "raw-videos/movie-a.mp4",
+                },
+            },
+            { prismaClient: mockPrisma as any, redisClient: mockRedis as any, invalidateCacheFn }
+        );
+
+        const resB = await uploadVideoService(
+            {
+                callerId: "admin-B",
+                idempotencyKey: "shared-key-1",
+                body: {
+                    title: "Movie B",
+                    adminId: "admin-B",
+                    fileKey: "raw-videos/movie-b.mp4",
+                },
+            },
+            { prismaClient: mockPrisma as any, redisClient: mockRedis as any, invalidateCacheFn }
+        );
+
+        expect(resA.body.video.id).not.toBe(resB.body.video.id);
+        expect(createdVideos).toHaveLength(2);
+        expect(createdOutbox).toHaveLength(2);
+    });
+
+    it("returns 422 when the same caller reuses an Idempotency-Key with a different body", async () => {
+        const { mockPrisma, createdVideos } = createMockPrisma();
+        const mockRedis = createMockRedis();
+        const invalidateCacheFn = vi.fn(async () => {});
+
+        await uploadVideoService(
+            {
+                callerId: "admin-1",
+                idempotencyKey: "req-mismatch-1",
+                body: {
+                    title: "Original Title",
+                    adminId: "admin-1",
+                    fileKey: "raw-videos/orig.mp4",
+                },
+            },
+            { prismaClient: mockPrisma as any, redisClient: mockRedis as any, invalidateCacheFn }
+        );
+
+        await expect(
+            uploadVideoService(
+                {
+                    callerId: "admin-1",
+                    idempotencyKey: "req-mismatch-1",
+                    body: {
+                        title: "Different Title",
+                        adminId: "admin-1",
+                        fileKey: "raw-videos/other.mp4",
+                    },
+                },
+                { prismaClient: mockPrisma as any, redisClient: mockRedis as any, invalidateCacheFn }
+            )
+        ).rejects.toMatchObject({ statusCode: 422 });
+
+        expect(createdVideos).toHaveLength(1);
     });
 });
